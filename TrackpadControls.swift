@@ -1,6 +1,23 @@
 import AppKit
 import ApplicationServices
 import ServiceManagement
+#if NATIVE_LIQUID_GLASS
+import SwiftUI
+
+@available(macOS 26.0, *)
+private struct LiquidGlassSurface: View {
+    let size: CGSize
+
+    var body: some View {
+        Color.clear
+            .frame(width: size.width, height: size.height)
+            .glassEffect(.regular, in: Capsule())
+            .environment(\.colorScheme, .dark)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+}
+#endif
 
 private enum Modifier: String, CaseIterable {
     case fn = "Fn / Globe", option = "Option", control = "Control", shift = "Shift"
@@ -78,9 +95,19 @@ private enum HUDWindow {
     }
 
     static func surface(frame: NSRect) -> NSView {
-        // Composite only a rounded fill over the desktop. Behind-window blur
-        // could brighten the square panel corners outside the visible pill.
         let surface = NSView(frame: frame)
+        #if NATIVE_LIQUID_GLASS
+        if #available(macOS 26.0, *) {
+            // Keep AppKit's meter/guide and accessibility views above the material.
+            let glass = NSHostingView(rootView: LiquidGlassSurface(size: frame.size))
+            glass.frame = surface.bounds
+            glass.autoresizingMask = [.width, .height]
+            glass.sizingOptions = []
+            surface.addSubview(glass)
+            return surface
+        }
+        #endif
+        // Keep the original rounded fill on older SDKs or macOS releases.
         surface.wantsLayer = true
         surface.layer?.cornerRadius = frame.height / 2
         surface.layer?.masksToBounds = true
@@ -88,6 +115,13 @@ private enum HUDWindow {
         surface.layer?.borderColor = NSColor.white.withAlphaComponent(0.19).cgColor
         surface.layer?.borderWidth = 0.75
         return surface
+    }
+
+    static var materialDescription: String {
+        #if NATIVE_LIQUID_GLASS
+        if #available(macOS 26.0, *) { return "Apple Liquid Glass" }
+        #endif
+        return "Translucent (compatibility mode)"
     }
 
     static func show(_ panel: NSPanel, at height: CGFloat) {
@@ -693,7 +727,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let ax = AXIsProcessTrusted() ? "Yes" : "No"
         let eventFilter = tap == nil ? "Not available" : "Active"
         let trackpad = rawStarted ? "Detected" : "Not started"
-        showAlert("Input permission status", "Version: \(build)\nAccessibility trust: \(ax)\nEvent filter: \(eventFilter)\nRaw trackpad: \(trackpad)\n\nApp: \(Bundle.main.bundlePath)\n\nSettings: Privacy & Security > \(permissionPane)")
+        showAlert("Input permission status", "Version: \(build)\nAccessibility trust: \(ax)\nEvent filter: \(eventFilter)\nRaw trackpad: \(trackpad)\nHUD material: \(HUDWindow.materialDescription)\n\nApp: \(Bundle.main.bundlePath)\n\nSettings: Privacy & Security > \(permissionPane)")
     }
     @objc private func help(_ sender: NSMenuItem) {
         showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. The small trackpad map marks the edges and shows your finger while the key is held. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In Basic mode, hold the key for every slide; the pointer is not frozen.\n\nFor pointer filtering, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")

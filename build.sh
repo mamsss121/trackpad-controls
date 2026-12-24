@@ -30,10 +30,25 @@ cp Info.plist "$app/Contents/Info.plist"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 xcrun --sdk macosx clang -isysroot "$sdk" -target arm64-apple-macos14.0 -std=gnu17 \
   -Wall -Wextra -Werror -O2 -c Hardware.c -o "$tmp/Hardware.o"
-xcrun --sdk macosx swiftc -sdk "$sdk" -target arm64-apple-macosx14.0 -swift-version 5 -O \
-  -import-objc-header Hardware.h EdgeEngine.swift TrackpadControls.swift "$tmp/Hardware.o" \
-  -framework AppKit -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation \
-  -framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o "$app/Contents/MacOS/TrackpadControls"
+compile_swift() {
+  xcrun --sdk macosx swiftc -sdk "$sdk" -target arm64-apple-macosx14.0 -swift-version 5 -O \
+    "$@" -import-objc-header Hardware.h EdgeEngine.swift TrackpadControls.swift "$tmp/Hardware.o" \
+    -framework AppKit -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation \
+    -framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o "$app/Contents/MacOS/TrackpadControls"
+}
+sdk_version=$(xcrun --sdk macosx --show-sdk-version) || sdk_version=unknown
+if [[ "$sdk_version" =~ ^([0-9]+)([.]|$) ]] && (( BASH_REMATCH[1] >= 26 )); then
+  if compile_swift -D NATIVE_LIQUID_GLASS -framework SwiftUI; then
+    printf 'HUD: Apple Liquid Glass on macOS 26 or later (SDK %s).\n' "$sdk_version"
+  else
+    printf 'This toolchain could not build Liquid Glass; retrying with the translucent HUD.\n' >&2
+    compile_swift
+    printf 'HUD: Translucent (compatibility mode).\n'
+  fi
+else
+  compile_swift
+  printf 'HUD: Translucent (SDK %s; Apple Liquid Glass requires SDK 26 or later).\n' "$sdk_version"
+fi
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"
 install_to() {
