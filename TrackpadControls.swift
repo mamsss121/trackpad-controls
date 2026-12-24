@@ -348,15 +348,36 @@ private enum CommandOutput {
         post(key: 20, flags: [.maskCommand, .maskShift], pid: nil) // Command-Shift-3
     }
 
-    static func seek(forward: Bool) -> Bool {
-        guard CGPreflightPostEventAccess(),
-              let app = NSWorkspace.shared.frontmostApplication,
-              let bundle = app.bundleIdentifier, browsers.contains(bundle),
-              let site = focusedVideoSite(pid: app.processIdentifier),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return false }
+    /// Chromium browsers build their page accessibility tree only after a client
+    /// reads the application's role. Ask early, off the main thread, so the page
+    /// is ready by the time a slide needs it.
+    static func prepareSeek() {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let bundle = app.bundleIdentifier, browsers.contains(bundle) else { return }
+        let pid = app.processIdentifier
+        DispatchQueue.global(qos: .userInitiated).async {
+            let browser = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(browser, 0.5)
+            _ = read(browser, kAXRoleAttribute)
+        }
+    }
+
+    /// Returns nil after sending a seek, or a short reason why nothing was sent.
+    static func seek(forward: Bool) -> String? {
+        guard CGPreflightPostEventAccess() else { return "keyboard shortcut access is missing" }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let bundle = app.bundleIdentifier, browsers.contains(bundle) else {
+            return "bring Safari, Chrome, Edge or Brave to the front"
+        }
+        let site: VideoSite
+        switch focusedVideoSite(pid: app.processIdentifier) {
+        case let .site(found): site = found
+        case let .unavailable(reason): return reason
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return "the front app changed" }
         // YouTube documents J/L (10 seconds); Netflix documents left/right arrows (10 seconds).
         let key: CGKeyCode = site == .youtube ? (forward ? 37 : 38) : (forward ? 124 : 123)
-        return post(key: key, flags: [], pid: app.processIdentifier)
+        return post(key: key, flags: [], pid: app.processIdentifier) ? nil : "macOS did not accept the shortcut"
     }
 
     private static func post(key: CGKeyCode, flags: CGEventFlags, pid: pid_t?) -> Bool {
@@ -382,28 +403,44 @@ private enum CommandOutput {
         return (value as! AXUIElement)
     }
 
-    private static func focusedVideoSite(pid: pid_t) -> VideoSite? {
+    private enum PageCheck { case site(VideoSite), unavailable(String) }
+
+    private static func focusedVideoSite(pid: pid_t) -> PageCheck {
+        // Elements other than the application use the process-wide timeout.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.15)
         let browser = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(browser, 0.08)
-        var node = asElement(read(browser, kAXFocusedUIElementAttribute))
+        AXUIElementSetMessagingTimeout(browser, 0.15)
+        _ = read(browser, kAXRoleAttribute) // Also wakes Chromium's page tree; see prepareSeek().
+        guard var element = asElement(read(browser, kAXFocusedUIElementAttribute)) else {
+            return .unavailable("click the video, then try again")
+        }
         // Read only the focused tree. Never read toolbar text, page contents, or
         // a tab list, and never send a shortcut to an unknown focused element.
-        for _ in 0..<12 {
-            guard let element = node, let role = read(element, kAXRoleAttribute) as? String else { return nil }
+        // Player pages nest deeply, so bound the walk by time as well as depth:
+        // this runs on the main thread, which also services the event filter.
+        let deadline = TCMonotonicNow() + 0.25
+        for _ in 0..<80 {
+            guard TCMonotonicNow() < deadline else { return .unavailable("the browser was slow to answer; try again") }
+            guard let role = read(element, kAXRoleAttribute) as? String else { break }
             let subrole = read(element, kAXSubroleAttribute) as? String
-            if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) ||
-                subrole == "AXSearchField" || subrole == "AXSecureTextField" { return nil }
             var selectedTextSettable: DarwinBoolean = false
-            if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &selectedTextSettable) == .success,
-               selectedTextSettable.boolValue { return nil }
+            if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) ||
+                subrole == "AXSearchField" || subrole == "AXSecureTextField" ||
+                (AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &selectedTextSettable) == .success &&
+                    selectedTextSettable.boolValue) {
+                return .unavailable("a text field is focused; click the video")
+            }
             if role == "AXWebArea" {
                 let raw = read(element, kAXURLAttribute) ?? read(element, kAXDocumentAttribute)
-                guard let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)) else { return nil }
-                return VideoSite(url: url)
+                guard let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)) else {
+                    return .unavailable("the browser did not share the page address")
+                }
+                return VideoSite(url: url).map(PageCheck.site) ?? .unavailable("open a YouTube video or Netflix title")
             }
-            node = asElement(read(element, kAXParentAttribute))
+            guard let parent = asElement(read(element, kAXParentAttribute)) else { break }
+            element = parent
         }
-        return nil
+        return .unavailable("the page is not visible yet; click the video and try again")
     }
 }
 
@@ -505,6 +542,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var commands = CommandGestures()
     private var commandZones: CommandZones = []
     private var screenshotBusy = false
+    private var lastSeek = "Not tried yet"
     private var control: ActiveControl?
     private var continuation = EdgeContinuation()
     private var held = false
@@ -739,7 +777,10 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         commandZones = []
         let canPost = CGPreflightPostEventAccess()
         if canPost || screenFallbackAuthorized { commandZones.insert(.screenshot) }
-        if tap != nil && canPost { commandZones.insert(.video) }
+        if tap != nil && canPost {
+            commandZones.insert(.video)
+            CommandOutput.prepareSeek()
+        }
         commands.arm(after: latestSample())
         continuation.cancel()
         held = true
@@ -838,7 +879,9 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 case .screenshot:
                     takeScreenshot()
                 case let .seek(forward):
-                    status = CommandOutput.seek(forward: forward) ? readyStatus : "Video seek: focus a YouTube or Netflix player"
+                    let failure = CommandOutput.seek(forward: forward)
+                    lastSeek = failure ?? "Sent"
+                    status = failure.map { "Video seek: \($0)" } ?? readyStatus
                 }
             }
             if result.consumed { return }
@@ -946,12 +989,16 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         menu.addItem(durationItem)
         add("Open at login", #selector(toggleLogin(_:)), to: menu).state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
-        add("Input permission settings…", #selector(requestAccess(_:)), to: menu)
+        add(AXIsProcessTrusted() ? "Input permission settings…" : "Input permission settings (access missing)…",
+            #selector(requestAccess(_:)), to: menu)
         if !CGPreflightPostEventAccess() {
             add("Request keyboard shortcut access…", #selector(requestPostAccess(_:)), to: menu)
         }
-        add("Screenshot via Screen Recording…", #selector(toggleScreenFallback(_:)), to: menu).state =
-            defaults.bool(forKey: "allowScreenRecordingScreenshots") ? .on : .off
+        // The saved choice is not a grant: a mixed mark means macOS is refusing access.
+        let fallbackChosen = defaults.bool(forKey: "allowScreenRecordingScreenshots")
+        let fallbackBlocked = fallbackChosen && !CGPreflightScreenCaptureAccess()
+        add(fallbackBlocked ? "Screenshot via Screen Recording (access missing)…" : "Screenshot via Screen Recording…",
+            #selector(toggleScreenFallback(_:)), to: menu).state = fallbackBlocked ? .mixed : (fallbackChosen ? .on : .off)
         if defaults.bool(forKey: "allowScreenRecordingScreenshots") && !CGPreflightPostEventAccess() {
             add("Save Screen Recording screenshots directly", #selector(toggleDirectScreenSave(_:)), to: menu).state =
                 directScreenSave ? .on : .off
@@ -1033,7 +1080,11 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     @objc private func toggleScreenFallback(_ sender: NSMenuItem) {
         let key = "allowScreenRecordingScreenshots"
         if defaults.bool(forKey: key) {
-            defaults.set(false, forKey: key)
+            if CGPreflightScreenCaptureAccess() {
+                defaults.set(false, forKey: key)
+            } else {
+                repairScreenAccess(key: key)
+            }
             return
         }
         let alert = NSAlert()
@@ -1045,6 +1096,29 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         defaults.set(true, forKey: key)
         if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+    }
+
+    private func repairScreenAccess(key: String) {
+        let alert = NSAlert()
+        alert.messageText = "macOS is not allowing Screen Recording"
+        alert.informativeText = "Screenshots through Screen Recording are on here, but macOS is refusing access to this copy of the app. If Trackpad Controls already looks enabled in System Settings, that entry may belong to an older build: remove it with −, then add this copy again with +. Quit and reopen Trackpad Controls afterwards.\n\nApp: \(Bundle.main.bundlePath)"
+        alert.addButton(withTitle: "Request Again")
+        alert.addButton(withTitle: "Turn Off")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            // macOS may not prompt again if it holds an old entry, so open Settings too.
+            guard !CGRequestScreenCaptureAccess() else { return }
+            let anchor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? "" : "?Privacy_ScreenCapture"
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security" + anchor) {
+                NSWorkspace.shared.open(url)
+            }
+        case .alertSecondButtonReturn:
+            defaults.set(false, forKey: key)
+        default:
+            break
+        }
     }
 
     @objc private func toggleDirectScreenSave(_ sender: NSMenuItem) {
@@ -1070,6 +1144,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             Screen Recording: \(yesNo(CGPreflightScreenCaptureAccess()))
             Screenshot: \(screenshot)
             Video seek: \(tap != nil && canPost ? "Available in a supported focused browser" : "Unavailable")
+            Last video slide: \(lastSeek)
             Raw trackpad: \(rawStarted ? "Detected" : "Not started")
             HUD material: \(HUDWindow.materialDescription)
 
