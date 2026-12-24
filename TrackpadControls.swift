@@ -560,6 +560,10 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var commandZones: CommandZones = []
     private var screenshotBusy = false
     private var lastSeek = "Not tried yet"
+    /// Set when the hold key is released just before a screenshot finger lifts.
+    private var lateLiftDeadline: Double?
+    /// Keeps the map out of a screenshot that macOS is still taking.
+    private var mapHiddenUntil = 0.0
     private var control: ActiveControl?
     private var continuation = EdgeContinuation()
     private var held = false
@@ -770,7 +774,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         if CommandOutput.isOwnEvent(event) { return Unmanaged.passUnretained(event) }
         // Event categories and modifier flags only: no key codes, text or scroll values.
         if type == .keyDown || type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown || type == .scrollWheel {
-            if held || handsFree || continuation.edge != nil { disarm(linger: false) }
+            if held || handsFree || continuation.edge != nil || lateLiftDeadline != nil { disarm(linger: false) }
             if type == .keyDown { gestureInhibited = modifier.matches(event.flags) }
             return Unmanaged.passUnretained(event)
         }
@@ -791,6 +795,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func arm() {
         if !handsFree { engine.reset() }
+        lateLiftDeadline = nil
         commandZones = []
         let canPost = CGPreflightPostEventAccess()
         if canPost || screenFallbackAuthorized { commandZones.insert(.screenshot) }
@@ -820,6 +825,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func disarm(linger: Bool) {
         stopTimer()
+        lateLiftDeadline = nil
         commandZones = []
         held = false
         handsFree = false
@@ -836,11 +842,24 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func releaseModifier() {
+        // People often let go of the key and the trackpad together. Give a finger
+        // that is already resting on the screenshot edge a moment to lift.
+        lateLiftDeadline = commands.activeZone == .screenshot ? TCMonotonicNow() + CommandGestures.lateLift : nil
         commandZones = []
         held = false
         zoneMap?.hide()
         finishControl(linger: true, sample: latestSample())
         engine.reset()
+        if continuation.edge == nil && lateLiftDeadline == nil { stopTimer() }
+    }
+
+    private func finishLateLift(_ sample: TouchFrame, now: Double, deadline: Double) {
+        if now <= deadline {
+            let result = commands.update(sample, now: now, sideWidth: engine.edgeWidth, maxAge: engine.maxFrameAge)
+            if result.effect == .screenshot { takeScreenshot(); return }
+            if commands.activeZone == .screenshot { return }
+        }
+        lateLiftDeadline = nil
         if continuation.edge == nil { stopTimer() }
     }
 
@@ -868,7 +887,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         // Update after the engine processes this sample so the highlight only
         // shows a zone that actually engaged. The dot also shows a missed edge.
         defer {
-            if held && !defaults.bool(forKey: "hideIndicator") {
+            if held && now >= mapHiddenUntil && !defaults.bool(forKey: "hideIndicator") {
                 if zoneMap?.zones != commandZones {
                     zoneMap?.hide()
                     zoneMap = ZoneMap(edgeWidth: engine.edgeWidth, zones: commandZones)
@@ -879,6 +898,10 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
                     ? NSPoint(x: CGFloat(sample.x), y: CGFloat(sample.y)) : nil
                 zoneMap?.show(active: control?.zone, command: commandZones.isEmpty ? nil : commands.activeZone, touch: touch)
             }
+        }
+        if !held, let deadline = lateLiftDeadline {
+            finishLateLift(sample, now: now, deadline: deadline)
+            return
         }
         if !held && !handsFree {
             guard continuation.update(sample, now: now, edgeWidth: engine.edgeWidth) != nil else {
@@ -939,6 +962,14 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         defaults.bool(forKey: "allowScreenRecordingScreenshots") && CGPreflightScreenCaptureAccess()
     }
 
+    private func finishScreenshot() {
+        screenshotBusy = false
+        // Still holding the key: get ready for another gesture without a new press.
+        guard enabled, rawStarted, !slept, !held, !handsFree, !gestureInhibited,
+              modifier.matches(CGEventSource.flagsState(.hidSystemState)) else { return }
+        arm()
+    }
+
     private func takeScreenshot() {
         guard !screenshotBusy else { return }
         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -948,14 +979,15 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             guard let self else { return }
             guard self.enabled, self.rawStarted,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostPID else {
-                self.screenshotBusy = false
+                self.finishScreenshot()
                 return
             }
             if CommandOutput.screenshot() {
-                self.screenshotBusy = false
+                self.mapHiddenUntil = TCMonotonicNow() + 0.7
+                self.finishScreenshot()
             } else if self.screenFallbackAuthorized {
                 Task { @MainActor in
-                    defer { self.screenshotBusy = false }
+                    defer { self.finishScreenshot() }
                     do {
                         if self.directScreenSave {
                             try await ScreenRecordingScreenshot.saveBuiltInDisplay()
@@ -971,7 +1003,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
                     }
                 }
             } else {
-                self.screenshotBusy = false
+                self.finishScreenshot()
                 self.status = "Screenshot needs keyboard shortcut access or Screen Recording"
             }
         }
