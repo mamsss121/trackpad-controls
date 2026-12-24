@@ -69,7 +69,7 @@ private enum HUDWindow {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.level = .floating
@@ -77,21 +77,17 @@ private enum HUDWindow {
         return panel
     }
 
-    static func glass(frame: NSRect) -> NSVisualEffectView {
-        let glass = NSVisualEffectView(frame: frame)
-        glass.material = .hudWindow
-        glass.blendingMode = .behindWindow
-        glass.state = .active
-        glass.wantsLayer = true
-        glass.layer?.cornerRadius = frame.height / 2
-        glass.layer?.masksToBounds = true
-        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.19).cgColor
-        glass.layer?.borderWidth = 0.75
-        let tint = NSView(frame: frame)
-        tint.wantsLayer = true
-        tint.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.30).cgColor
-        glass.addSubview(tint)
-        return glass
+    static func surface(frame: NSRect) -> NSView {
+        // Composite only a rounded fill over the desktop. Behind-window blur
+        // could brighten the square panel corners outside the visible pill.
+        let surface = NSView(frame: frame)
+        surface.wantsLayer = true
+        surface.layer?.cornerRadius = frame.height / 2
+        surface.layer?.masksToBounds = true
+        surface.layer?.backgroundColor = NSColor(srgbRed: 0.12, green: 0.13, blue: 0.16, alpha: 0.86).cgColor
+        surface.layer?.borderColor = NSColor.white.withAlphaComponent(0.19).cgColor
+        surface.layer?.borderWidth = 0.75
+        return surface
     }
 
     static func show(_ panel: NSPanel, at height: CGFloat) {
@@ -183,15 +179,15 @@ private final class ZoneMap {
     init(edgeWidth: Float) {
         let frame = NSRect(x: 0, y: 0, width: 130, height: 28)
         panel = HUDWindow.make(frame: frame)
-        let glass = HUDWindow.glass(frame: frame)
+        let surface = HUDWindow.surface(frame: frame)
         view = ZoneMapView(frame: frame, edgeWidth: edgeWidth)
-        glass.addSubview(view)
-        panel.contentView = glass
+        surface.addSubview(view)
+        panel.contentView = surface
     }
 
     func show(active: Edge?, touchX: Float?) {
         view.update(active: active, touchX: touchX)
-        HUDWindow.show(panel, at: 148)
+        HUDWindow.show(panel, at: 38)
     }
 
     func hide() { panel.orderOut(nil) }
@@ -208,7 +204,7 @@ private final class ZoneIndicator {
         let frame = NSRect(x: 0, y: 0, width: 314, height: 62)
         meter = SegmentedMeterView(frame: NSRect(x: 64, y: 0, width: 218, height: frame.height))
         panel = HUDWindow.make(frame: frame)
-        let glass = HUDWindow.glass(frame: frame)
+        let surface = HUDWindow.surface(frame: frame)
 
         icon.frame = NSRect(x: 20, y: 17, width: 30, height: 28)
         icon.imageScaling = .scaleProportionallyDown
@@ -218,9 +214,9 @@ private final class ZoneIndicator {
         meter.setAccessibilityRole(.levelIndicator)
         meter.setAccessibilityMinValue(0)
         meter.setAccessibilityMaxValue(100)
-        glass.addSubview(icon)
-        glass.addSubview(meter)
-        panel.contentView = glass
+        surface.addSubview(icon)
+        surface.addSubview(meter)
+        panel.contentView = surface
     }
 
     func show(edge: Edge, level: Float) {
