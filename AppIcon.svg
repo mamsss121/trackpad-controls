@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Trackpad Controls</title>
+  <desc id="desc">A trackpad outline with two amber edge rails on a graphite rounded square.</desc>
+  <defs>
+    <linearGradient id="body" x2=".83" y2="1">
+      <stop stop-color="#343745"/>
+      <stop offset=".52" stop-color="#1e202c"/>
+      <stop offset="1" stop-color="#14151e"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".29" y2="1">
+      <stop stop-color="#777a89"/>
+      <stop offset=".67" stop-color="#3f4251"/>
+      <stop offset="1" stop-color="#242633"/>
+    </linearGradient>
+    <linearGradient id="rail" x2="0" y2="1">
+      <stop stop-color="#ffcb9d"/>
+      <stop offset="1" stop-color="#ff8a62"/>
+    </linearGradient>
+    <linearGradient id="outline" x2="0" y2="1">
+      <stop stop-color="#fff8ed"/>
+      <stop offset="1" stop-color="#d8cfd5"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#f38562" stop-opacity=".36"/>
+      <stop offset=".58" stop-color="#f38562" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#f38562" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile"><rect x="88" y="88" width="848" height="848" rx="202"/></clipPath>
+  </defs>
+  <rect x="88" y="88" width="848" height="848" rx="202" fill="url(#body)"/>
+  <g clip-path="url(#tile)" fill="url(#light)">
+    <ellipse cx="271" cy="512" rx="142" ry="207"/>
+    <ellipse cx="753" cy="512" rx="142" ry="207"/>
+  </g>
+  <rect x="91" y="91" width="842" height="842" rx="200" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  <g fill="none" stroke="url(#outline)" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M273 414V397c0-49 37-86 86-86h306c49 0 86 37 86 86v17"/>
+    <path d="M273 610v17c0 49 37 86 86 86h306c49 0 86-37 86-86v-17"/>
+  </g>
+  <path d="M273 472v80M751 472v80" fill="none" stroke="url(#rail)" stroke-width="37" stroke-linecap="round"/>
+</svg>

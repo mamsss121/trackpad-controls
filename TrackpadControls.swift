@@ -449,10 +449,36 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         return IndicatorLinger(rawValue: value) ?? .standard
     }
 
+    private static func statusIcon() -> NSImage {
+        let icon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            NSColor.black.setStroke()
+            let shape = NSBezierPath()
+            shape.lineWidth = 1.5
+            shape.lineCapStyle = .round
+            // Match the app mark in monochrome: two open shoulders and edge rails.
+            shape.move(to: NSPoint(x: 2.7, y: 11.5))
+            shape.curve(to: NSPoint(x: 5.5, y: 14.5), controlPoint1: NSPoint(x: 2.7, y: 13.3), controlPoint2: NSPoint(x: 3.9, y: 14.5))
+            shape.line(to: NSPoint(x: 12.5, y: 14.5))
+            shape.curve(to: NSPoint(x: 15.3, y: 11.5), controlPoint1: NSPoint(x: 14.1, y: 14.5), controlPoint2: NSPoint(x: 15.3, y: 13.3))
+            shape.move(to: NSPoint(x: 2.7, y: 6.5))
+            shape.curve(to: NSPoint(x: 5.5, y: 3.5), controlPoint1: NSPoint(x: 2.7, y: 4.7), controlPoint2: NSPoint(x: 3.9, y: 3.5))
+            shape.line(to: NSPoint(x: 12.5, y: 3.5))
+            shape.curve(to: NSPoint(x: 15.3, y: 6.5), controlPoint1: NSPoint(x: 14.1, y: 3.5), controlPoint2: NSPoint(x: 15.3, y: 4.7))
+            shape.move(to: NSPoint(x: 2.7, y: 8.6))
+            shape.line(to: NSPoint(x: 2.7, y: 9.4))
+            shape.move(to: NSPoint(x: 15.3, y: 8.6))
+            shape.line(to: NSPoint(x: 15.3, y: 9.4))
+            shape.stroke()
+            return true
+        }
+        icon.isTemplate = true
+        icon.accessibilityDescription = "Trackpad Controls"
+        return icon
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        item.button?.image = NSImage(systemSymbolName: "trackpad", accessibilityDescription: "Trackpad Controls")
-        // Keep the menu reachable even if a particular SF Symbol is unavailable.
-        if item.button?.image == nil { item.button?.title = "TC" }
+        item.button?.image = Self.statusIcon()
+        item.button?.setAccessibilityLabel("Trackpad Controls")
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu

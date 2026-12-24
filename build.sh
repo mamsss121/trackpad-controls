@@ -25,8 +25,9 @@ sdk=$(xcrun --sdk macosx --show-sdk-path)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 app="$tmp/Trackpad Controls.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/Info.plist"
+cp AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 xcrun --sdk macosx clang -isysroot "$sdk" -target arm64-apple-macos14.0 -std=gnu17 \
   -Wall -Wextra -Werror -O2 -c Hardware.c -o "$tmp/Hardware.o"
