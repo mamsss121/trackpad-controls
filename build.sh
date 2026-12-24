@@ -32,10 +32,12 @@ cp AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 xcrun --sdk macosx clang -isysroot "$sdk" -target arm64-apple-macos14.0 -std=gnu17 \
   -Wall -Wextra -Werror -O2 -c Hardware.c -o "$tmp/Hardware.o"
 compile_swift() {
+  # ScreenCaptureKit loads this header-only module; there is no dylib to link.
   xcrun --sdk macosx swiftc -sdk "$sdk" -target arm64-apple-macosx14.0 -swift-version 5 -O \
+    -Xfrontend -disable-autolink-framework -Xfrontend CoreAudioTypes \
     "$@" -import-objc-header Hardware.h EdgeEngine.swift TrackpadControls.swift "$tmp/Hardware.o" \
     -framework AppKit -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation \
-    -framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o "$app/Contents/MacOS/TrackpadControls"
+    -framework CoreAudio -framework AudioToolbox -framework ServiceManagement -framework ScreenCaptureKit -framework ImageIO -o "$app/Contents/MacOS/TrackpadControls"
 }
 sdk_version=$(xcrun --sdk macosx --show-sdk-version) || sdk_version=unknown
 if [[ "$sdk_version" =~ ^([0-9]+)([.]|$) ]] && (( BASH_REMATCH[1] >= 26 )); then

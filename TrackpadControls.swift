@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
 import ServiceManagement
+import ScreenCaptureKit
+import ImageIO
 #if NATIVE_LIQUID_GLASS
 import SwiftUI
 
@@ -136,6 +138,12 @@ private enum HUDWindow {
     }
 }
 
+private struct CommandZones: OptionSet {
+    let rawValue: UInt8
+    static let screenshot = Self(rawValue: 1)
+    static let video = Self(rawValue: 2)
+}
+
 private final class ZoneMapView: NSView {
     private let sun = NSImageView()
     private let speaker = NSImageView()
@@ -144,12 +152,13 @@ private final class ZoneMapView: NSView {
     private let seek = NSImageView()
     private var command: CommandGestures.Zone?
     private var marker: NSPoint?
-    private let includesCommands: Bool
+    private let zones: CommandZones
+    private var includesCommands: Bool { !zones.isEmpty }
     private let trackWidth: CGFloat = 72
     private let edgeWidth: CGFloat
 
-    init(frame: NSRect, edgeWidth: Float, includesCommands: Bool) {
-        self.includesCommands = includesCommands
+    init(frame: NSRect, edgeWidth: Float, zones: CommandZones) {
+        self.zones = zones
         self.edgeWidth = CGFloat(edgeWidth)
         super.init(frame: frame)
         for (icon, symbol, x) in [(sun, "sun.max.fill", 10.0), (speaker, "speaker.wave.2.fill", 104.0)] {
@@ -160,7 +169,7 @@ private final class ZoneMapView: NSView {
             addSubview(icon)
         }
         if includesCommands {
-            for (icon, symbol, y) in [(camera, "camera", 42.0), (seek, "arrow.left.and.right", 1.0)] {
+            for (zone, icon, symbol, y) in [(CommandZones.screenshot, camera, "camera", 42.0), (.video, seek, "arrow.left.and.right", 1.0)] where zones.contains(zone) {
                 icon.frame = NSRect(x: 57, y: y, width: 16, height: 9)
                 icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                     .withSymbolConfiguration(.init(pointSize: 9, weight: .medium))
@@ -170,7 +179,10 @@ private final class ZoneMapView: NSView {
         }
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel(includesCommands ? "Trackpad zones: brightness left, volume right, screenshot top, video seek bottom" : "Trackpad zones: brightness on the far left, volume on the far right")
+        var label = "Trackpad zones: brightness left, volume right"
+        if zones.contains(.screenshot) { label += ", screenshot top" }
+        if zones.contains(.video) { label += ", video seek bottom" }
+        setAccessibilityLabel(label)
         updateIcons()
     }
 
@@ -213,7 +225,8 @@ private final class ZoneMapView: NSView {
         }
         if includesCommands {
             let height = track.height * CGFloat(CommandGestures.edgeHeight)
-            for (zone, y) in [(CommandGestures.Zone.screenshot, track.maxY - height), (.video, track.minY)] {
+            for (zone, y) in [(CommandGestures.Zone.screenshot, track.maxY - height), (.video, track.minY)]
+                where zones.contains(zone == .screenshot ? .screenshot : .video) {
                 NSColor.white.withAlphaComponent(command == zone ? 0.74 : 0.24).setFill()
                 NSBezierPath(rect: NSRect(x: track.minX + width, y: y, width: track.width - 2 * width, height: height)).fill()
             }
@@ -239,14 +252,14 @@ private final class ZoneMap {
     private let panel: NSPanel
     private let view: ZoneMapView
 
-    let includesCommands: Bool
+    let zones: CommandZones
 
-    init(edgeWidth: Float, includesCommands: Bool) {
-        self.includesCommands = includesCommands
-        let frame = NSRect(x: 0, y: 0, width: 130, height: includesCommands ? 52 : 28)
+    init(edgeWidth: Float, zones: CommandZones) {
+        self.zones = zones
+        let frame = NSRect(x: 0, y: 0, width: 130, height: zones.isEmpty ? 28 : 52)
         panel = HUDWindow.make(frame: frame)
         let surface = HUDWindow.surface(frame: frame)
-        view = ZoneMapView(frame: frame, edgeWidth: edgeWidth, includesCommands: includesCommands)
+        view = ZoneMapView(frame: frame, edgeWidth: edgeWidth, zones: zones)
         surface.addSubview(view)
         panel.contentView = surface
     }
@@ -394,6 +407,39 @@ private enum CommandOutput {
     }
 }
 
+private enum ScreenRecordingScreenshot {
+    enum CaptureError: Error { case permission, noDisplay, failedToSave }
+
+    @MainActor static func saveBuiltInDisplay() async throws {
+        // Capture only on a deliberate gesture and only with an existing grant.
+        guard CGPreflightScreenCaptureAccess() else { throw CaptureError.permission }
+        let content = try await SCShareableContent.current
+        guard let display = content.displays.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 })
+            ?? content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { throw CaptureError.noDisplay }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let excluded = content.applications.filter { $0.processID == ownPID }
+        let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
+        let configuration = SCStreamConfiguration()
+        configuration.width = CGDisplayPixelsWide(display.displayID)
+        configuration.height = CGDisplayPixelsHigh(display.displayID)
+        configuration.showsCursor = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        let desktop = try FileManager.default.url(for: .desktopDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let unique = UUID().uuidString.prefix(6)
+        let target = desktop.appendingPathComponent("Trackpad Screenshot \(format.string(from: Date()))-\(unique).png")
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
+            throw CaptureError.failedToSave
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw CaptureError.failedToSave }
+        try (data as Data).write(to: target, options: [.atomic])
+    }
+}
+
 private struct ActiveControl {
     let zone: Edge
     let id: UInt32
@@ -425,13 +471,15 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var zoneMap: ZoneMap?
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
+    private var tapDetail = "Not attempted"
     private var timer: Timer?
     private var modifierWatch: Timer?
     private var basicModifier = ModifierLatch(initiallyDown: false)
     private var rawStarted = false
     private var engine = EdgeEngine()
     private var commands = CommandGestures()
-    private var commandsEnabled = false
+    private var commandZones: CommandZones = []
+    private var screenshotBusy = false
     private var control: ActiveControl?
     private var continuation = EdgeContinuation()
     private var held = false
@@ -522,6 +570,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private func recheckPermission() {
         guard rawStarted, enabled, !slept else { return }
         if let tap, !CGEvent.tapIsEnabled(tap: tap) {
+            tapDetail = "macOS disabled the event filter"
             disarm(linger: false)
             removeEventTap()
         }
@@ -532,15 +581,38 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func installEventTapIfAllowed() {
         let mask = Self.captureEvents.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-        // The OS decides which events this process can filter. A successful call
-        // may still omit some requested events, so check our tap's actual mask.
         guard let candidate = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: mask, callback: { _, type, event, ref in
                 guard let ref else { return Unmanaged.passUnretained(event) }
                 let owner = Unmanaged<Controller>.fromOpaque(ref).takeUnretainedValue()
                 return owner.handleEvent(type, event: event)
-            }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
-        guard Self.tapHasEvents(mask), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, candidate, 0) else {
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            tapDetail = "macOS did not create the event filter"
+            return
+        }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, candidate, 0) else {
+            tapDetail = "Created, but the event loop source failed"
+            CFMachPortInvalidate(candidate)
+            return
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: candidate, enable: true)
+        let failure: String?
+        if !CGEvent.tapIsEnabled(tap: candidate) {
+            failure = "Created, but macOS would not enable it"
+        } else if let actual = Self.installedTapMask() {
+            let missing = Self.captureEvents.filter { actual & (CGEventMask(1) << $0.rawValue) == 0 }
+            let names: [CGEventType: String] = [.flagsChanged: "modifier flags", .keyDown: "key-down",
+                .mouseMoved: "pointer movement", .leftMouseDown: "left click", .rightMouseDown: "right click",
+                .otherMouseDown: "other click", .scrollWheel: "scroll"]
+            failure = missing.isEmpty ? nil : "Created, but missing: " + missing.compactMap { names[$0] }.joined(separator: ", ")
+        } else {
+            failure = "Created, but its event mask could not be verified"
+        }
+        if let failure {
+            tapDetail = failure
+            CGEvent.tapEnable(tap: candidate, enable: false)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             CFMachPortInvalidate(candidate)
             return
         }
@@ -549,23 +621,20 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         disarm(linger: false)
         tap = candidate
         tapSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: candidate, enable: true)
-        if !CGEvent.tapIsEnabled(tap: candidate) { removeEventTap() }
+        tapDetail = "Active (all required events)"
     }
 
-    private static func tapHasEvents(_ mask: CGEventMask) -> Bool {
+    private static func installedTapMask() -> CGEventMask? {
         var count: UInt32 = 0
-        guard CGGetEventTapList(0, nil, &count) == .success, count > 0, count < 512 else { return false }
+        guard CGGetEventTapList(0, nil, &count) == .success, count > 0, count < 512 else { return nil }
         let info = UnsafeMutablePointer<CGEventTapInformation>.allocate(capacity: Int(count))
         defer { info.deallocate() }
         let capacity = count
-        guard CGGetEventTapList(capacity, info, &count) == .success else { return false }
+        guard CGGetEventTapList(capacity, info, &count) == .success else { return nil }
         let pid = ProcessInfo.processInfo.processIdentifier
-        return UnsafeBufferPointer(start: info, count: Int(min(count, capacity))).contains {
-            $0.tappingProcess == pid && $0.tapPoint == .cgSessionEventTap && $0.options == .defaultTap &&
-            $0.eventsOfInterest & mask == mask
-        }
+        return UnsafeBufferPointer(start: info, count: Int(min(count, capacity))).first {
+            $0.tappingProcess == pid && $0.tapPoint == .cgSessionEventTap && $0.options == .defaultTap
+        }?.eventsOfInterest
     }
 
     private var readyStatus: String {
@@ -602,6 +671,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func stopHardware() {
         rawStarted = false
+        tapDetail = "Not attempted"
         modifierWatch?.invalidate()
         modifierWatch = nil
         basicModifier = ModifierLatch(initiallyDown: false)
@@ -641,7 +711,10 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func arm() {
         if !handsFree { engine.reset() }
-        commandsEnabled = tap != nil && CGPreflightPostEventAccess()
+        commandZones = []
+        let canPost = CGPreflightPostEventAccess()
+        if canPost || screenFallbackAuthorized { commandZones.insert(.screenshot) }
+        if tap != nil && canPost { commandZones.insert(.video) }
         commands.arm(after: latestSample())
         continuation.cancel()
         held = true
@@ -664,7 +737,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func disarm(linger: Bool) {
         stopTimer()
-        commandsEnabled = false
+        commandZones = []
         held = false
         handsFree = false
         zoneMap?.hide()
@@ -680,7 +753,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func releaseModifier() {
-        commandsEnabled = false
+        commandZones = []
         held = false
         zoneMap?.hide()
         finishControl(linger: true, sample: latestSample())
@@ -713,15 +786,15 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         // shows a zone that actually engaged. The dot also shows a missed edge.
         defer {
             if held && !defaults.bool(forKey: "hideIndicator") {
-                if zoneMap?.includesCommands != commandsEnabled {
+                if zoneMap?.zones != commandZones {
                     zoneMap?.hide()
-                    zoneMap = ZoneMap(edgeWidth: engine.edgeWidth, includesCommands: commandsEnabled)
+                    zoneMap = ZoneMap(edgeWidth: engine.edgeWidth, zones: commandZones)
                 }
                 let age = now - sample.seconds
                 let touch = sample.contacts == 1 && age >= -0.02 && age <= engine.maxFrameAge &&
                     (0...1).contains(sample.x) && (0...1).contains(sample.y)
                     ? NSPoint(x: CGFloat(sample.x), y: CGFloat(sample.y)) : nil
-                zoneMap?.show(active: control?.zone, command: commandsEnabled ? commands.activeZone : nil, touch: touch)
+                zoneMap?.show(active: control?.zone, command: commandZones.isEmpty ? nil : commands.activeZone, touch: touch)
             }
         }
         if !held && !handsFree {
@@ -732,8 +805,9 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             handsFree = true
             engine.reset()
         }
-        if held && commandsEnabled {
-            let result = commands.update(sample, now: now, sideWidth: engine.edgeWidth, maxAge: engine.maxFrameAge)
+        if held && !commandZones.isEmpty {
+            let result = commands.update(sample, now: now, sideWidth: engine.edgeWidth, maxAge: engine.maxFrameAge,
+                allowScreenshot: commandZones.contains(.screenshot), allowVideo: commandZones.contains(.video))
             if let effect = result.effect {
                 switch effect {
                 case .screenshot:
@@ -774,14 +848,38 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
     }
 
+    private var screenFallbackAuthorized: Bool {
+        defaults.bool(forKey: "allowScreenRecordingScreenshots") && CGPreflightScreenCaptureAccess()
+    }
+
     private func takeScreenshot() {
+        guard !screenshotBusy else { return }
         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         disarm(linger: false) // Don't capture the trackpad map or a lingering meter.
-        // Leave a compositor frame for the overlays to disappear.
+        screenshotBusy = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self, self.enabled, self.rawStarted, self.tap != nil,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostPID else { return }
-            if !CommandOutput.screenshot() { self.status = "Screenshot needs full input access" }
+            guard let self else { return }
+            guard self.enabled, self.rawStarted,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostPID else {
+                self.screenshotBusy = false
+                return
+            }
+            if CommandOutput.screenshot() {
+                self.screenshotBusy = false
+            } else if self.screenFallbackAuthorized {
+                Task { @MainActor in
+                    defer { self.screenshotBusy = false }
+                    do {
+                        try await ScreenRecordingScreenshot.saveBuiltInDisplay()
+                        self.status = "Screenshot saved to Desktop"
+                    } catch {
+                        self.status = "Could not save screenshot; check Screen Recording and Desktop access"
+                    }
+                }
+            } else {
+                self.screenshotBusy = false
+                self.status = "Screenshot needs keyboard shortcut access or Screen Recording"
+            }
         }
     }
 
@@ -815,6 +913,11 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         add("Open at login", #selector(toggleLogin(_:)), to: menu).state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
         add("Input permission settings…", #selector(requestAccess(_:)), to: menu)
+        if !CGPreflightPostEventAccess() {
+            add("Request keyboard shortcut access…", #selector(requestPostAccess(_:)), to: menu)
+        }
+        add("Screenshot via Screen Recording…", #selector(toggleScreenFallback(_:)), to: menu).state =
+            defaults.bool(forKey: "allowScreenRecordingScreenshots") ? .on : .off
         add("Reconnect / recheck access", #selector(reconnect(_:)), to: menu)
         add("Permission status…", #selector(permissionStatus(_:)), to: menu)
         add("Help", #selector(help(_:)), to: menu)
@@ -873,28 +976,63 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @objc private func requestAccess(_ sender: NSMenuItem) {
         let version = ProcessInfo.processInfo.operatingSystemVersion
-        let anchor: String
-        if version.majorVersion >= 27 {
-            anchor = version.majorVersion == 27 && version.minorVersion < 3 ? "?Privacy_Accessibility" : ""
-        } else {
+        if version.majorVersion < 27 || (version.majorVersion == 27 && version.minorVersion < 3) {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options) // The result does not wait for the prompt.
-            anchor = "?Privacy_Accessibility"
+            _ = AXIsProcessTrustedWithOptions(options) // A request, not a grant or a synchronous result.
         }
+        let anchor = version.majorVersion >= 27 ? "" : "?Privacy_Accessibility"
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security" + anchor) {
             NSWorkspace.shared.open(url)
         }
     }
+
+    @objc private func requestPostAccess(_ sender: NSMenuItem) {
+        // Only this explicit menu action requests permission to post events.
+        _ = CGRequestPostEventAccess()
+        recheckPermission()
+    }
+
+    @objc private func toggleScreenFallback(_ sender: NSMenuItem) {
+        let key = "allowScreenRecordingScreenshots"
+        if defaults.bool(forKey: key) {
+            defaults.set(false, forKey: key)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Allow screenshots without keyboard access?"
+        alert.informativeText = "When you use the top-edge gesture, Trackpad Controls can take one picture of the built-in display and save it on your Desktop. It does not record video or audio or upload screenshots. macOS will ask separately for Screen Recording access."
+        alert.addButton(withTitle: "Request Screen Recording")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        defaults.set(true, forKey: key)
+        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+    }
+
     @objc private func reconnect(_ sender: NSMenuItem) {
         if rawStarted { recheckPermission() } else { refreshHardware() }
     }
     @objc private func permissionStatus(_ sender: NSMenuItem) {
         if rawStarted { recheckPermission() }
         let build = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
-        let ax = AXIsProcessTrusted() ? "Yes" : "No"
-        let eventFilter = tap == nil ? "Not available" : "Active"
-        let trackpad = rawStarted ? "Detected" : "Not started"
-        showAlert("Input permission status", "Version: \(build)\nAccessibility trust: \(ax)\nEvent filter: \(eventFilter)\nRaw trackpad: \(trackpad)\nHUD material: \(HUDWindow.materialDescription)\n\nApp: \(Bundle.main.bundlePath)\n\nSettings: Privacy & Security > \(permissionPane)")
+        let yesNo: (Bool) -> String = { $0 ? "Yes" : "No" }
+        let canPost = CGPreflightPostEventAccess()
+        let screenshot = canPost ? "macOS shortcut" : (screenFallbackAuthorized ? "Screen Recording (Desktop PNG)" : "Unavailable")
+        showAlert("Input permission status", """
+            Version: \(build) · \(ProcessInfo.processInfo.operatingSystemVersionString)
+            Accessibility trust: \(yesNo(AXIsProcessTrusted()))
+            Input Monitoring: \(yesNo(CGPreflightListenEventAccess()))
+            Post keyboard shortcuts: \(yesNo(canPost))
+            Event filter: \(tapDetail)
+            Screen Recording: \(yesNo(CGPreflightScreenCaptureAccess()))
+            Screenshot: \(screenshot)
+            Video seek: \(tap != nil && canPost ? "Available in a supported focused browser" : "Unavailable")
+            Raw trackpad: \(rawStarted ? "Detected" : "Not started")
+            HUD material: \(HUDWindow.materialDescription)
+
+            App: \(Bundle.main.bundlePath)
+            Settings: Privacy & Security > \(permissionPane)
+            """)
     }
     @objc private func help(_ sender: NSMenuItem) {
         showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. The small trackpad map marks the edges and shows your finger while the key is held. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In full mode, touch and release at the top center for a screenshot, or slide horizontally along the bottom edge with a YouTube or Netflix video focused. In Basic mode, only the side controls work and the pointer is not frozen.\n\nFor full input access, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")

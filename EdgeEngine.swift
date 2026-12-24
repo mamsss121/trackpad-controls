@@ -182,7 +182,8 @@ struct CommandGestures {
         if frame.contacts != 0 { route = .side }
     }
 
-    mutating func update(_ frame: TouchFrame, now: Double, sideWidth: Float, maxAge: Double) -> (consumed: Bool, effect: Effect?) {
+    mutating func update(_ frame: TouchFrame, now: Double, sideWidth: Float, maxAge: Double,
+                         allowScreenshot: Bool = true, allowVideo: Bool = true) -> (consumed: Bool, effect: Effect?) {
         let wasCommand = route == .capture || route == .seek || route == .blocked
         let age = now - frame.seconds
         guard age.isFinite, age >= -0.02, age <= maxAge else {
@@ -208,9 +209,9 @@ struct CommandGestures {
         if route == .idle {
             if frame.x <= sideWidth || frame.x >= 1 - sideWidth {
                 route = .side
-            } else if frame.y >= 1 - Self.edgeHeight {
+            } else if allowScreenshot && frame.y >= 1 - Self.edgeHeight {
                 route = .capture
-            } else if frame.y <= Self.edgeHeight {
+            } else if allowVideo && frame.y <= Self.edgeHeight {
                 route = .seek
             } else {
                 route = .side

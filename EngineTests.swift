@@ -87,6 +87,15 @@ import Foundation
         commands.arm(after: frame(1, 0.50, 0.95, seconds: 5))
         precondition(!command(2, 0.50, 0.95, 5.20).consumed)
         precondition(command(3, 0, 0, 5.28, contacts: 0).effect == nil, "A pre-held touch cannot capture")
+        var screenshotOnly = CommandGestures()
+        precondition(!screenshotOnly.update(frame(1, 0.50, 0.05), now: 1, sideWidth: 0.14, maxAge: 0.16,
+            allowScreenshot: true, allowVideo: false).consumed, "An unavailable bottom command must not claim the gesture")
+        precondition(!screenshotOnly.update(frame(2, 0, 0, contacts: 0, seconds: 1.10), now: 1.10, sideWidth: 0.14, maxAge: 0.16,
+            allowScreenshot: true, allowVideo: false).consumed)
+        precondition(screenshotOnly.update(frame(3, 0.50, 0.95, seconds: 1.15), now: 1.15, sideWidth: 0.14, maxAge: 0.16,
+            allowScreenshot: true, allowVideo: false).consumed)
+        precondition(screenshotOnly.update(frame(4, 0, 0, contacts: 0, seconds: 1.30), now: 1.30, sideWidth: 0.14, maxAge: 0.16,
+            allowScreenshot: true, allowVideo: false).effect == .screenshot, "Top screenshot does not depend on the video command")
         precondition(VideoSite(url: URL(string: "https://www.youtube.com/watch?v=example")!) == .youtube)
         precondition(VideoSite(url: URL(string: "https://www.netflix.com/watch/81234567")!) == .netflix)
         for url in ["https://www.youtube.com/", "https://www.youtube.com/shorts/example", "https://www.youtube.com/watch?v=", "https://www.netflix.com/browse", "https://www.netflix.com/watch/", "https://www.youtube.com.example.org/watch?v=example", "http://www.youtube.com/watch?v=example"] {
