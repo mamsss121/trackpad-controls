@@ -408,7 +408,32 @@ private enum CommandOutput {
 }
 
 private enum ScreenRecordingScreenshot {
-    enum CaptureError: Error { case permission, noDisplay, failedToSave }
+    enum CaptureError: Error { case permission, noDisplay, failedToSave, nativePreviewFailed }
+
+    @MainActor static func showNativePreview() async throws {
+        // Only run after this app already has the opt-in Screen Recording grant.
+        // Apple's -u requests the real post-capture UI; do not pick a filename
+        // or touch system screenshot defaults. Run the fixed tool, no shell.
+        guard CGPreflightScreenCaptureAccess() else { throw CaptureError.permission }
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture", isDirectory: false)
+        capture.arguments = ["-u"]
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            capture.terminationHandler = { process in
+                if process.terminationReason == .exit && process.terminationStatus == 0 {
+                    done.resume()
+                } else {
+                    done.resume(throwing: CaptureError.nativePreviewFailed)
+                }
+            }
+            do {
+                try capture.run()
+            } catch {
+                capture.terminationHandler = nil
+                done.resume(throwing: error)
+            }
+        }
+    }
 
     @MainActor static func saveBuiltInDisplay() async throws {
         // Capture only on a deliberate gesture and only with an existing grant.
@@ -848,6 +873,8 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
     }
 
+    private var directScreenSave: Bool { defaults.bool(forKey: "saveScreenRecordingScreenshotsDirectly") }
+
     private var screenFallbackAuthorized: Bool {
         defaults.bool(forKey: "allowScreenRecordingScreenshots") && CGPreflightScreenCaptureAccess()
     }
@@ -870,10 +897,17 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 Task { @MainActor in
                     defer { self.screenshotBusy = false }
                     do {
-                        try await ScreenRecordingScreenshot.saveBuiltInDisplay()
-                        self.status = "Screenshot saved to Desktop"
+                        if self.directScreenSave {
+                            try await ScreenRecordingScreenshot.saveBuiltInDisplay()
+                            self.status = "Screenshot saved to Desktop"
+                        } else {
+                            try await ScreenRecordingScreenshot.showNativePreview()
+                            self.status = self.readyStatus
+                        }
                     } catch {
-                        self.status = "Could not save screenshot; check Screen Recording and Desktop access"
+                        self.status = self.directScreenSave
+                            ? "Could not save screenshot; check Screen Recording and Desktop access"
+                            : "macOS screenshot preview was unavailable; direct save is optional in the menu"
                     }
                 }
             } else {
@@ -918,6 +952,10 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         add("Screenshot via Screen Recording…", #selector(toggleScreenFallback(_:)), to: menu).state =
             defaults.bool(forKey: "allowScreenRecordingScreenshots") ? .on : .off
+        if defaults.bool(forKey: "allowScreenRecordingScreenshots") && !CGPreflightPostEventAccess() {
+            add("Save Screen Recording screenshots directly", #selector(toggleDirectScreenSave(_:)), to: menu).state =
+                directScreenSave ? .on : .off
+        }
         add("Reconnect / recheck access", #selector(reconnect(_:)), to: menu)
         add("Permission status…", #selector(permissionStatus(_:)), to: menu)
         add("Help", #selector(help(_:)), to: menu)
@@ -1000,13 +1038,17 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         let alert = NSAlert()
         alert.messageText = "Allow screenshots without keyboard access?"
-        alert.informativeText = "When you use the top-edge gesture, Trackpad Controls can take one picture of the built-in display and save it on your Desktop. It does not record video or audio or upload screenshots. macOS will ask separately for Screen Recording access."
+        alert.informativeText = "When you use the top-edge gesture, Trackpad Controls can ask macOS to take a screenshot and show its draggable thumbnail. You can choose to save a PNG directly to Desktop instead. It does not record video or audio or upload screenshots. macOS will ask separately for Screen Recording access."
         alert.addButton(withTitle: "Request Screen Recording")
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         defaults.set(true, forKey: key)
         if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+    }
+
+    @objc private func toggleDirectScreenSave(_ sender: NSMenuItem) {
+        defaults.set(!directScreenSave, forKey: "saveScreenRecordingScreenshotsDirectly")
     }
 
     @objc private func reconnect(_ sender: NSMenuItem) {
@@ -1017,7 +1059,8 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let build = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
         let yesNo: (Bool) -> String = { $0 ? "Yes" : "No" }
         let canPost = CGPreflightPostEventAccess()
-        let screenshot = canPost ? "macOS shortcut" : (screenFallbackAuthorized ? "Screen Recording (Desktop PNG)" : "Unavailable")
+        let screenshot = canPost ? "macOS shortcut" : (screenFallbackAuthorized
+            ? (directScreenSave ? "Screen Recording (Desktop PNG)" : "Screen Recording (native thumbnail)") : "Unavailable")
         showAlert("Input permission status", """
             Version: \(build) · \(ProcessInfo.processInfo.operatingSystemVersionString)
             Accessibility trust: \(yesNo(AXIsProcessTrusted()))
