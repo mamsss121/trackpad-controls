@@ -1014,9 +1014,9 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @objc private func requestAccess(_ sender: NSMenuItem) {
         let version = ProcessInfo.processInfo.operatingSystemVersion
-        if version.majorVersion < 27 || (version.majorVersion == 27 && version.minorVersion < 3) {
+        if !AXIsProcessTrusted() {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options) // A request, not a grant or a synchronous result.
+            _ = AXIsProcessTrustedWithOptions(options) // Only this menu action prompts; macOS decides whether to grant.
         }
         let anchor = version.majorVersion >= 27 ? "" : "?Privacy_Accessibility"
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security" + anchor) {

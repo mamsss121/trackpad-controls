@@ -52,13 +52,83 @@ else
   compile_swift
   printf 'HUD: Translucent (SDK %s; Apple Liquid Glass requires SDK 26 or later).\n' "$sdk_version"
 fi
-/usr/bin/codesign --force --sign - "$app"
-/usr/bin/codesign --verify --strict "$app"
+# The certificate, not each binary's CDHash, identifies updates to macOS.
+# Keep this key local, non-extractable, and subject to Keychain approval on use.
+bundle_id='com.mamsss121.trackpad-controls'
+identity_name='Trackpad Controls Local Code Signing'
+keychain="$HOME/Library/Keychains/login.keychain-db"
+[[ -f "$keychain" ]] || keychain="$HOME/Library/Keychains/login.keychain"
+[[ -f "$keychain" ]] || { printf 'Could not find the macOS login keychain.\n' >&2; exit 1; }
+
+find_signing_identity() {
+  # Include matching self-signed identities even if they are not trusted roots.
+  /usr/bin/security find-identity -p codesigning "$keychain" | /usr/bin/awk -v name="\"$identity_name\"" '
+    $1 ~ /^[0-9]+\)$/ && index($0, name) && length($2) == 40 && $2 ~ /^[A-Fa-f0-9]+$/ { hash = toupper($2); if (!seen[hash]++) print hash }
+  '
+}
+identity=$(find_signing_identity)
+if [[ -z "$identity" ]]; then
+  if /usr/bin/security find-certificate -c "$identity_name" "$keychain" >/dev/null 2>&1; then
+    printf 'The certificate exists but its signing key is unavailable. Check your login keychain; no new key was created.\n' >&2
+    exit 1
+  fi
+  printf '\nCreate a local Trackpad Controls signing key in your login keychain?\n'
+  printf 'This lets future builds identify as the same app. It does not grant macOS permissions. [y/N] '
+  answer=''
+  if [[ -t 0 ]]; then read -r answer || true; fi
+  case "$answer" in y|Y|yes|YES) ;; *) printf '\nNo key created; no app installed.\n'; exit 1 ;; esac
+  umask 077
+  set +x # Do not trace the temporary import passphrase, even under bash -x.
+  signing="$tmp/local-signing"
+  mkdir "$signing"
+  /usr/bin/openssl rand -hex 32 > "$signing/key-pass"
+  /usr/bin/openssl rand -hex 32 > "$signing/import-pass"
+  cat > "$signing/openssl.cnf" <<'CONFIG'
+[req]
+prompt = no
+distinguished_name = subject
+x509_extensions = usage
+[subject]
+CN = Trackpad Controls Local Code Signing
+[usage]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = codeSigning
+CONFIG
+  /usr/bin/openssl req -new -x509 -newkey rsa:3072 -sha256 -days 3650 \
+    -config "$signing/openssl.cnf" -passout "file:$signing/key-pass" \
+    -out "$signing/cert.pem" -keyout "$signing/key.pem" 2> "$signing/openssl.log" || { cat "$signing/openssl.log" >&2; exit 1; }
+  /usr/bin/openssl pkcs12 -export -inkey "$signing/key.pem" -in "$signing/cert.pem" \
+    -name "$identity_name" -passin "file:$signing/key-pass" -passout "file:$signing/import-pass" \
+    -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -out "$signing/identity.p12"
+  expected=$(/usr/bin/openssl x509 -in "$signing/cert.pem" -noout -fingerprint -sha1 | /usr/bin/sed -e 's/^[^=]*=//' -e 's/://g' | /usr/bin/tr '[:lower:]' '[:upper:]')
+  # Empty trusted-app list: ask before using the key. -x makes it non-extractable.
+  /usr/bin/security import "$signing/identity.p12" -f pkcs12 -k "$keychain" -x -T '' -P "$(<"$signing/import-pass")"
+  rm -rf -- "$signing"
+  identity=$(find_signing_identity)
+  [[ "$identity" == "$expected" ]] || { printf 'The imported signing identity could not be verified. Check your login keychain.\n' >&2; exit 1; }
+fi
+if [[ ! "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]; then
+  printf 'Expected exactly one Trackpad Controls signing identity in your login keychain. No app was installed.\n' >&2
+  exit 1
+fi
+requirement="identifier \"$bundle_id\" and certificate leaf = H\"$identity\""
+printf 'Signing with your local Trackpad Controls key. If macOS asks, use Allow, not Always Allow.\n'
+/usr/bin/codesign --force --sign "$identity" --keychain "$keychain" --timestamp=none \
+  --options runtime --identifier "$bundle_id" --requirements "=designated => $requirement" "$app"
+/usr/bin/codesign --verify --strict --test-requirement "=$requirement" "$app"
+/usr/bin/codesign -d -r- "$app" 2>&1 | /usr/bin/grep -F 'designated => '
 install_to() {
-  local dest="$1" name='com.mamsss121.trackpad-controls'
+  local dest="$1" old_requirement
   if [[ -e "$dest" || -L "$dest" ]]; then
-    if [[ -L "$dest" || $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/Contents/Info.plist") != "$name" ]]; then
+    if [[ -L "$dest" || $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/Contents/Info.plist") != "$bundle_id" ]]; then
       printf 'Not replacing an unrelated file at %s.\n' "$dest" >&2
+      exit 1
+    fi
+    old_requirement=$(/usr/bin/codesign -d -r- "$dest" 2>&1) || old_requirement=''
+    if [[ "$old_requirement" == *'certificate leaf ='* ]] &&
+       ! /usr/bin/codesign --verify --strict --test-requirement "=$requirement" "$dest"; then
+      printf 'The installed copy uses a different signing key or failed signature validation. Leaving it in place.\n' >&2
       exit 1
     fi
     rm -rf -- "$dest"
@@ -70,7 +140,7 @@ if [[ "$mode" == --install ]]; then
   mkdir -p "$HOME/Applications"
   installed="$HOME/Applications/Trackpad Controls.app"
   install_to "$installed"
-  /usr/bin/codesign --verify --strict "$installed"
+  /usr/bin/codesign --verify --strict --test-requirement "=$requirement" "$installed"
   version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")
   printf 'Installed Trackpad Controls %s. Open its menu in the macOS menu bar.\n' "$version"
   printf 'Basic mode can control the sliders without freezing the pointer. For full mode, see Input permission settings in the app menu.\n'

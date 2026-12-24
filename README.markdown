@@ -31,6 +31,8 @@ Requires an **Apple silicon MacBook**, **macOS 14 or later**, and Apple's Comman
    bash build.sh --install
    ```
 
+On the first build, enter `y` when asked to create the local signing key. If macOS asks to use it, choose **Allow**, not **Always Allow**. The key stays in your login keychain so later builds keep the same app identity. If you're updating from 0.2.3 or older, [grant the permissions you want once more](TROUBLESHOOTING.md#input-permission-for-full-mode).
+
 Find the trackpad icon in the menu bar. To pause or quit, use that menu.
 
 ## Privacy
