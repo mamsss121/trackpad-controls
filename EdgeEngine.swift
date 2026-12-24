@@ -1,0 +1,91 @@
+struct TouchFrame {
+    let sequence: UInt64
+    let seconds: Double
+    let contacts: Int
+    let finger: Int32
+    let x: Float
+    let y: Float
+}
+
+enum Edge: Equatable {
+    case left, right
+}
+
+enum EdgeEffect: Equatable {
+    case begin(Edge)
+    case move(Edge, Float)
+    case end
+}
+
+/// Pure gesture policy. A gesture locks to its starting edge and finger until lift.
+/// Output deltas are relative: landing on the trackpad never jumps the current level.
+struct EdgeEngine {
+    var edgeWidth: Float = 0.14
+    var gain: Float = 1.35
+    var maxFrameAge = 0.16
+    private(set) var activeEdge: Edge?
+    private var activeFinger: Int32?
+    private var lastY: Float = 0
+    private var lastSequence: UInt64 = 0
+    private var waitForLift = false
+
+    mutating func reset() {
+        activeEdge = nil
+        activeFinger = nil
+        lastSequence = 0
+        waitForLift = false
+    }
+
+    mutating func update(_ frame: TouchFrame, now: Double) -> EdgeEffect? {
+        if !now.isFinite || !frame.seconds.isFinite || now < frame.seconds - 0.02 || now - frame.seconds > maxFrameAge {
+            // Never keep a device captured when raw frames stop arriving.
+            let wasActive = activeEdge != nil
+            activeEdge = nil
+            activeFinger = nil
+            waitForLift = wasActive || waitForLift
+            return wasActive ? .end : nil
+        }
+        guard frame.sequence != lastSequence else { return nil }
+        lastSequence = frame.sequence
+        guard frame.contacts > 0 else {
+            let wasActive = activeEdge != nil
+            activeEdge = nil
+            activeFinger = nil
+            waitForLift = false
+            return wasActive ? .end : nil
+        }
+        guard !waitForLift else { return nil }
+        guard frame.contacts == 1, frame.x.isFinite, frame.y.isFinite,
+              (0...1).contains(frame.x), (0...1).contains(frame.y),
+              activeFinger == nil || activeFinger == frame.finger else {
+            return cancelUntilLift()
+        }
+        if let edge = activeEdge {
+            let travel = frame.y - lastY
+            // Keep tiny jitter from writing device settings; accumulate it against lastY.
+            guard abs(travel) >= 0.003 else { return nil }
+            lastY = frame.y
+            return .move(edge, travel * gain)
+        }
+        let edge: Edge
+        if frame.x <= edgeWidth { edge = .left }
+        else if frame.x >= 1 - edgeWidth { edge = .right }
+        else { return cancelUntilLift() }
+        activeEdge = edge
+        activeFinger = frame.finger
+        lastY = frame.y
+        return .begin(edge)
+    }
+
+    mutating func cancelUntilLift() -> EdgeEffect? {
+        let wasActive = activeEdge != nil
+        activeEdge = nil
+        activeFinger = nil
+        waitForLift = true
+        return wasActive ? .end : nil
+    }
+}
+
+func adjustedLevel(_ current: Float, delta: Float, floor: Float = 0) -> Float {
+    min(1, max(floor, current + delta))
+}
