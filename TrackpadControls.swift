@@ -34,77 +34,38 @@ private enum IndicatorLinger: Int, CaseIterable {
     }
 }
 
-private func accentColor(for edge: Edge) -> NSColor {
-    edge == .left ? NSColor(srgbRed: 1.0, green: 0.76, blue: 0.35, alpha: 1)
-                  : NSColor(srgbRed: 0.36, green: 0.80, blue: 1.0, alpha: 1)
-}
-
-private final class EdgeHaloView: NSView {
-    var edge: Edge = .right
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let color = accentColor(for: edge)
-        let colors = [0.78, 0.38, 0.0].map { color.withAlphaComponent($0).cgColor }
-        guard let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray,
-                                       locations: [0, 0.32, 1]) else { return }
-        context.saveGState()
-        context.translateBy(x: edge == .left ? bounds.minX : bounds.maxX, y: bounds.midY)
-        context.scaleBy(x: bounds.width, y: bounds.height / 2)
-        context.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0,
-                                   endCenter: .zero, endRadius: 1, options: [])
-        context.restoreGState()
-    }
-}
-
-private final class EdgeMeterView: NSView {
-    var edge: Edge = .right
+private final class SegmentedMeterView: NSView {
     var level: Float = 0
+    private let segmentCount = 16
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let accent = accentColor(for: edge)
-        let rail = NSRect(x: bounds.midX - 4, y: 55, width: 8, height: 104)
-        NSColor.white.withAlphaComponent(0.18).setFill()
-        NSBezierPath(roundedRect: rail, xRadius: 4, yRadius: 4).fill()
-        let fillHeight = rail.height * CGFloat(level)
-        if fillHeight > 0 {
-            let fill = NSRect(x: rail.minX, y: rail.minY, width: rail.width, height: fillHeight)
-            let r = min(4, fillHeight / 2)
-            accent.setFill()
-            NSBezierPath(roundedRect: fill, xRadius: r, yRadius: r).fill()
+        let height: CGFloat = 4
+        let gap: CGFloat = 1.5
+        guard bounds.width > CGFloat(segmentCount - 1) * gap else { return }
+        let track = NSRect(x: 0, y: bounds.midY - height / 2, width: bounds.width, height: height)
+        let segmentWidth = (track.width - CGFloat(segmentCount - 1) * gap) / CGFloat(segmentCount)
+        let scaledLevel = CGFloat(level) * CGFloat(segmentCount)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: track, xRadius: height / 2, yRadius: height / 2).addClip()
+        for index in 0..<segmentCount {
+            let x = track.minX + CGFloat(index) * (segmentWidth + gap)
+            let segment = NSRect(x: x, y: track.minY, width: segmentWidth, height: height)
+            NSColor.white.withAlphaComponent(0.17).setFill()
+            NSBezierPath(rect: segment).fill()
+            let portion = min(1, max(0, scaledLevel - CGFloat(index)))
+            if portion > 0 {
+                NSColor.white.withAlphaComponent(0.94).setFill()
+                NSBezierPath(rect: NSRect(x: x, y: track.minY, width: segmentWidth * portion, height: height)).fill()
+            }
         }
-        let knobY = rail.minY + fillHeight
-        accent.setFill()
-        NSBezierPath(roundedRect: NSRect(x: rail.midX - 8, y: knobY - 2.5, width: 16, height: 5),
-                     xRadius: 2.5, yRadius: 2.5).fill()
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
 
-private final class ZoneIndicator {
-    private let panel: NSPanel
-    private let haloPanel: NSPanel
-    private let halo = EdgeHaloView()
-    private let meter: EdgeMeterView
-    private let title = NSTextField(labelWithString: "")
-    private let value = NSTextField(labelWithString: "")
-    private let icon = NSImageView()
-    private var hideTimer: Timer?
-    private var lastEdge: Edge?
-
-    init() {
-        let frame = NSRect(x: 0, y: 0, width: 122, height: 218)
-        meter = EdgeMeterView(frame: frame)
-        panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        haloPanel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        haloPanel.isOpaque = false
-        haloPanel.backgroundColor = .clear
-        haloPanel.hasShadow = false
-        haloPanel.ignoresMouseEvents = true
-        haloPanel.hidesOnDeactivate = false
-        haloPanel.level = .floating
-        haloPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        haloPanel.contentView = halo
+private enum HUDWindow {
+    static func make(frame: NSRect) -> NSPanel {
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -113,70 +74,170 @@ private final class ZoneIndicator {
         panel.hidesOnDeactivate = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        return panel
+    }
 
-        let background = NSVisualEffectView(frame: frame)
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.wantsLayer = true
-        background.layer?.cornerRadius = 17
-        background.layer?.masksToBounds = true
+    static func glass(frame: NSRect) -> NSVisualEffectView {
+        let glass = NSVisualEffectView(frame: frame)
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = frame.height / 2
+        glass.layer?.masksToBounds = true
+        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.19).cgColor
+        glass.layer?.borderWidth = 0.75
         let tint = NSView(frame: frame)
         tint.wantsLayer = true
-        tint.layer?.backgroundColor = NSColor(srgbRed: 0.07, green: 0.09, blue: 0.12, alpha: 0.68).cgColor
-        background.addSubview(tint)
-        background.addSubview(meter)
+        tint.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.30).cgColor
+        glass.addSubview(tint)
+        return glass
+    }
 
-        icon.frame = NSRect(x: frame.midX - 9, y: 186, width: 18, height: 18)
+    static func show(_ panel: NSPanel, at height: CGFloat) {
+        guard !panel.isVisible else { return }
+        let builtIn = NSScreen.screens.first { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+            return CGDisplayIsBuiltin(number.uint32Value) != 0
+        }
+        guard let area = (builtIn ?? NSScreen.main)?.visibleFrame else { return }
+        panel.setFrameOrigin(NSPoint(x: area.midX - panel.frame.width / 2, y: area.minY + height))
+        panel.orderFrontRegardless()
+    }
+}
+
+private final class ZoneMapView: NSView {
+    private let sun = NSImageView()
+    private let speaker = NSImageView()
+    private var active: Edge?
+    private var marker: Int?
+    private let trackWidth: CGFloat = 72
+    private let edgeWidth: CGFloat
+
+    init(frame: NSRect, edgeWidth: Float) {
+        self.edgeWidth = CGFloat(edgeWidth)
+        super.init(frame: frame)
+        for (icon, symbol, x) in [(sun, "sun.max.fill", 10.0), (speaker, "speaker.wave.2.fill", 104.0)] {
+            icon.frame = NSRect(x: x, y: 6, width: 16, height: 16)
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            icon.setAccessibilityElement(false)
+            addSubview(icon)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("Trackpad zones: brightness on the far left, volume on the far right")
+        updateIcons()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(active: Edge?, touchX: Float?) {
+        let nextMarker = touchX.map { Int((CGFloat($0) * trackWidth).rounded()) }
+        guard self.active != active || marker != nextMarker else { return }
+        if self.active != active {
+            self.active = active
+            setAccessibilityValue(active.map { $0 == .left ? "Brightness active" : "Volume active" } ?? "")
+            updateIcons()
+        }
+        marker = nextMarker
+        needsDisplay = true
+    }
+
+    private func updateIcons() {
+        sun.contentTintColor = NSColor.white.withAlphaComponent(active == .left ? 1 : 0.68)
+        speaker.contentTintColor = NSColor.white.withAlphaComponent(active == .right ? 1 : 0.68)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let track = NSRect(x: 29, y: 7, width: trackWidth, height: 14)
+        let outline = NSBezierPath(roundedRect: track, xRadius: 3.5, yRadius: 3.5)
+        NSGraphicsContext.saveGraphicsState()
+        outline.addClip()
+        let width = track.width * edgeWidth
+        for (edge, x) in [(Edge.left, track.minX), (Edge.right, track.maxX - width)] {
+            NSColor.white.withAlphaComponent(active == edge ? 0.74 : 0.24).setFill()
+            NSBezierPath(rect: NSRect(x: x, y: track.minY, width: width, height: track.height)).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.white.withAlphaComponent(0.48).setStroke()
+        outline.lineWidth = 0.75
+        outline.stroke()
+        if let marker {
+            let x = min(track.maxX - 2.75, max(track.minX + 2.75, track.minX + CGFloat(marker)))
+            let dot = NSBezierPath(ovalIn: NSRect(x: x - 2.4, y: track.midY - 2.4, width: 4.8, height: 4.8))
+            NSColor.black.withAlphaComponent(0.72).setStroke()
+            dot.lineWidth = 1
+            dot.stroke()
+            NSColor.white.setFill()
+            dot.fill()
+        }
+    }
+}
+
+private final class ZoneMap {
+    private let panel: NSPanel
+    private let view: ZoneMapView
+
+    init(edgeWidth: Float) {
+        let frame = NSRect(x: 0, y: 0, width: 130, height: 28)
+        panel = HUDWindow.make(frame: frame)
+        let glass = HUDWindow.glass(frame: frame)
+        view = ZoneMapView(frame: frame, edgeWidth: edgeWidth)
+        glass.addSubview(view)
+        panel.contentView = glass
+    }
+
+    func show(active: Edge?, touchX: Float?) {
+        view.update(active: active, touchX: touchX)
+        HUDWindow.show(panel, at: 148)
+    }
+
+    func hide() { panel.orderOut(nil) }
+}
+
+private final class ZoneIndicator {
+    private let panel: NSPanel
+    private let meter: SegmentedMeterView
+    private let icon = NSImageView()
+    private var hideTimer: Timer?
+    private var lastEdge: Edge?
+
+    init() {
+        let frame = NSRect(x: 0, y: 0, width: 314, height: 62)
+        meter = SegmentedMeterView(frame: NSRect(x: 64, y: 0, width: 218, height: frame.height))
+        panel = HUDWindow.make(frame: frame)
+        let glass = HUDWindow.glass(frame: frame)
+
+        icon.frame = NSRect(x: 20, y: 17, width: 30, height: 28)
         icon.imageScaling = .scaleProportionallyDown
-        icon.contentTintColor = NSColor.white.withAlphaComponent(0.82)
-        title.frame = NSRect(x: 18, y: 167, width: 86, height: 15)
-        title.alignment = .center
-        title.font = .systemFont(ofSize: 11, weight: .medium)
-        title.textColor = NSColor.white.withAlphaComponent(0.78)
-        value.frame = NSRect(x: 18, y: 18, width: 86, height: 25)
-        value.alignment = .center
-        value.font = .monospacedDigitSystemFont(ofSize: 19, weight: .semibold)
-        value.textColor = .white
-        background.addSubview(icon)
-        background.addSubview(title)
-        background.addSubview(value)
-        panel.contentView = background
+        icon.contentTintColor = NSColor.white.withAlphaComponent(0.96)
+        icon.setAccessibilityElement(false)
+        meter.setAccessibilityElement(true)
+        meter.setAccessibilityRole(.levelIndicator)
+        meter.setAccessibilityMinValue(0)
+        meter.setAccessibilityMaxValue(100)
+        glass.addSubview(icon)
+        glass.addSubview(meter)
+        panel.contentView = glass
     }
 
     func show(edge: Edge, level: Float) {
         hideTimer?.invalidate()
         hideTimer = nil
-        let edgeChanged = lastEdge != edge
-        if edgeChanged {
+        if lastEdge != edge {
             let isVolume = edge == .right
-            title.stringValue = isVolume ? "Volume" : "Brightness"
+            meter.setAccessibilityLabel(isVolume ? "Volume" : "Brightness")
             icon.image = NSImage(systemSymbolName: isVolume ? "speaker.wave.2.fill" : "sun.max.fill",
-                                 accessibilityDescription: nil)
+                                 accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 23, weight: .medium))
             lastEdge = edge
         }
         let level = adjustedLevel(level, delta: 0)
-        value.stringValue = "\(Int((level * 100).rounded()))%"
-        meter.edge = edge
         meter.level = level
+        meter.setAccessibilityValue(Int((level * 100).rounded()))
         meter.needsDisplay = true
-        guard edgeChanged || !panel.isVisible else { return }
-        let builtIn = NSScreen.screens.first { screen in
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-            return CGDisplayIsBuiltin(number.uint32Value) != 0
-        }
-        guard let screen = builtIn ?? NSScreen.main else { return }
-        let area = screen.visibleFrame
-        let x = edge == .left ? area.minX + 20 : area.maxX - panel.frame.width - 20
-        panel.setFrameOrigin(NSPoint(x: x, y: area.midY - panel.frame.height / 2))
-        let haloHeight = min(390, area.height * 0.46)
-        let haloWidth: CGFloat = 19
-        let haloX = edge == .left ? screen.frame.minX : screen.frame.maxX - haloWidth
-        haloPanel.setFrame(NSRect(x: haloX, y: area.midY - haloHeight / 2, width: haloWidth, height: haloHeight), display: false)
-        halo.edge = edge
-        halo.needsDisplay = true
-        if !haloPanel.isVisible { haloPanel.orderFrontRegardless() }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        HUDWindow.show(panel, at: 76)
     }
 
     func hide(after delay: TimeInterval) {
@@ -193,7 +254,6 @@ private final class ZoneIndicator {
         hideTimer?.invalidate()
         hideTimer = nil
         panel.orderOut(nil)
-        haloPanel.orderOut(nil)
     }
 }
 
@@ -225,6 +285,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private let defaults = UserDefaults.standard
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private lazy var hud = ZoneIndicator()
+    private var zoneMap: ZoneMap?
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var timer: Timer?
@@ -437,6 +498,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         stopTimer()
         held = false
         handsFree = false
+        zoneMap?.hide()
         finishControl(linger: linger, sample: nil)
         engine.reset()
     }
@@ -450,6 +512,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func releaseModifier() {
         held = false
+        zoneMap?.hide()
         finishControl(linger: true, sample: latestSample())
         engine.reset()
         if continuation.edge == nil { stopTimer() }
@@ -476,6 +539,17 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         if held && !modifier.matches(CGEventSource.flagsState(.hidSystemState)) { releaseModifier() }
         let sample = latestSample()
         let now = TCMonotonicNow()
+        // Update after the engine processes this sample so the highlight only
+        // shows a zone that actually engaged. The dot also shows a missed edge.
+        defer {
+            if held && !defaults.bool(forKey: "hideIndicator") {
+                if zoneMap == nil { zoneMap = ZoneMap(edgeWidth: engine.edgeWidth) }
+                let age = now - sample.seconds
+                let touchX = sample.contacts == 1 && age >= -0.02 && age <= engine.maxFrameAge && (0...1).contains(sample.x)
+                    ? sample.x : nil
+                zoneMap?.show(active: control?.zone, touchX: touchX)
+            }
+        }
         if !held && !handsFree {
             guard continuation.update(sample, now: now, edgeWidth: engine.edgeWidth) != nil else {
                 if continuation.edge == nil { stopTimer() }
@@ -570,6 +644,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     @objc private func toggleIndicator(_ sender: NSMenuItem) {
         defaults.set(!defaults.bool(forKey: "hideIndicator"), forKey: "hideIndicator")
         continuation.cancel()
+        zoneMap?.hide()
         if hudIsLoaded { hud.hide() }
     }
     @objc private func changeLinger(_ sender: NSMenuItem) {
@@ -625,7 +700,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         showAlert("Input permission status", "Version: \(build)\nAccessibility trust: \(ax)\nEvent filter: \(eventFilter)\nRaw trackpad: \(trackpad)\n\nApp: \(Bundle.main.bundlePath)\n\nSettings: Privacy & Security > \(permissionPane)")
     }
     @objc private func help(_ sender: NSMenuItem) {
-        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In Basic mode, hold the key for every slide; the pointer is not frozen.\n\nFor pointer filtering, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")
+        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. The small trackpad map marks the edges and shows your finger while the key is held. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In Basic mode, hold the key for every slide; the pointer is not frozen.\n\nFor pointer filtering, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")
     }
     @objc private func quit(_ sender: NSMenuItem) { NSApp.terminate(nil) }
 
