@@ -139,3 +139,15 @@ struct EdgeContinuation {
         return edge
     }
 }
+
+/// Basic mode only arms on a fresh modifier press, not a key already down on launch.
+struct ModifierLatch {
+    enum Change { case pressed, released, unchanged }
+    private var wasDown: Bool
+    init(initiallyDown: Bool) { wasDown = initiallyDown }
+    mutating func update(isDown: Bool) -> Change {
+        guard isDown != wasDown else { return .unchanged }
+        wasDown = isDown
+        return isDown ? .pressed : .released
+    }
+}

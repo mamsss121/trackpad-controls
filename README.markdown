@@ -1,34 +1,44 @@
 # Trackpad Controls for macOS
 
-A small, local-only menu-bar app for an Apple silicon Mac with macOS 14 or newer. Hold **Fn / Globe**, start a one-finger slide on the **right edge** to adjust volume or the **left edge** to adjust built-in screen brightness. Slide up to increase and down to decrease. The pointer pauses during an active, adjustable edge slide. Lift your finger or release the key to stop. Normal pointing, clicks and scrolling remain available otherwise. No gesture timer runs once the short continuation window ends.
+A local-only menu-bar app for Apple silicon Macs with macOS 14 or newer. Hold **Fn / Globe**, then start a one-finger slide on the **right edge** to change volume or the **left edge** to change built-in screen brightness. Up increases the level; down decreases it. The matching screen edge lights up and a vertical bar shows the value. The overlay does not intercept clicks. Choose **Keep indicator visible** in the menu to change the default 1.5-second delay.
 
-**v0.1.1 hardware preview:** The v0.1 build and both controls were tried successfully on a MacBook Air M1. This update adds a vertical indicator on the matching edge of the built-in display: amber at the left shows brightness, blue at the right shows volume. The filled bar and number show the current level; the display lingers for 1.5 seconds by default after lifting your finger or releasing the key. Use **Keep indicator visible** in the menu to choose instant, 0.75, 1.5, or 3 seconds. The app releases the pointer immediately; the overlay never intercepts clicks. While it is visible, start a new one-finger vertical slide on that same trackpad edge to fine-tune without Fn. A click, keyboard press, scroll, different edge or expired timer ends that permission to continue. The updated sources cross-compiled and linked and the gesture tests passed, but the revised HUD still needs its first live Mac check. The raw trackpad and brightness interfaces are undocumented and can vary by macOS version. This is source, not a notarized app download.
+**v0.1.2 permission recovery:** If macOS allows the input filter, the pointer pauses during a slide and you can start another deliberate slide on the same edge without Fn while the bar lingers. If the filter is denied, the app offers **Basic mode**: volume and brightness still use Fn + a slide, with no pointer freeze or Fn-free follow-up. The Accessibility indicator in System Settings is not used as the sole gate for either mode. This version cross-compiled and linked for arm64 macOS and passed the gesture tests, but Basic mode and macOS 27.2.1 still need their first hands-on check. Both controls worked on a MacBook Air M1 in the first version.
 
-## Build and open
+## Build, update and open
 
-1. On your Mac, install Apple's **Xcode Command Line Tools** if they are missing: open Terminal, run `xcode-select --install`, and complete Apple's installer. A full Xcode install and developer account are not required.
-2. In GitHub, choose **Code > Download ZIP**, unzip it, then navigate to that folder in Terminal. Tip: type `cd `, drag the unzipped folder into Terminal, then press Return.
-3. Run `bash build.sh --install`. This builds and ad hoc signs the app, saves a copy to `build/`, and opens the stable install at `~/Applications/Trackpad Controls.app`. No `sudo` required. To update, quit the old app from its menu, download and unzip the current source into a fresh folder and run the same command there. If a new signature causes macOS to forget the permission, remove the old entry and add the new app copy under **Accessibility**, then restart it. To build without installing, use `bash build.sh`.
-4. Click the Trackpad Controls icon in the menu bar and choose **Request Accessibility access**. Enable only **Trackpad Controls** in **System Settings > Privacy & Security > Accessibility**, then quit and reopen it. Run **Reconnect / recheck access** if needed. If Accessibility is enabled but the menu says input access is unavailable, check whether this macOS version also lists the app under **Input Monitoring**. Approve there only if you are comfortable. No Screen Recording permission is needed.
+1. On your Mac, install Apple's **Xcode Command Line Tools** only if missing: run `xcode-select --install` in Terminal and complete Apple's installer. No full Xcode, developer account, or `sudo` needed.
+2. If updating, quit the old app from its menu. On GitHub, choose **Code > Download ZIP** and extract into a fresh folder. In Terminal, type `cd `, drag that folder into Terminal, and press Return.
+3. Run `bash build.sh --install`. It builds and ad hoc signs the app, replaces the copy at `~/Applications/Trackpad Controls.app`, prints the version, and opens that copy. It does not reset or grant any private system permissions. **There is no ordinary app window:** look in the menu bar for the trackpad icon or `TC`.
+4. Hold Fn and try both sides even if the menu says **Basic mode**. If Fn opens a system action, choose **Hold key > Option**. To build a separate copy without installing, use `bash build.sh`.
+
+## Input permission for full mode
+
+You only need this section if you want the pointer to stay still and the Fn-free follow-up. Use **Input permission settings** from the app menu. In **System Settings > Privacy & Security**, the English pane depends on macOS:
+
+| macOS | Pane |
+| --- | --- |
+| 14 through 26 | **Accessibility** |
+| 27.0 through 27.2.x | **Device Control and Data Access** |
+| 27.3 | **System & App Protection Override** |
+
+Use **+** to add `~/Applications/Trackpad Controls.app` and switch it on, then choose **Reconnect / recheck access** from the app menu. A rebuilt local app has the same bundle identifier but a new ad hoc code signature. If macOS shows an older allowed row, remove that row and explicitly add the installed copy once. If it still falls back to Basic mode, use **Permission status…** to see the app version, bundle path, raw trackpad status, Accessibility trust and event filter status. No need to repeat the same removal or reset other apps' permissions. See [Apple's permission change](https://developer.apple.com/news/?id=oqng0zjk) and [code-signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
 
 ## One-minute smoke test
 
-- Put the Mac on its built-in speakers and open the lid. Move the pointer with no key held: it should behave normally.
-- Hold **Fn**, then slide up and down near the far right. Confirm the sound level changes and the HUD says **Volume**. Lift and repeat on the far left; the screen should dim or brighten and the HUD should say **Brightness**. Start in the middle as a negative control: nothing should change.
-- Release **Fn** mid-slide. The pointer should move again immediately. The HUD should stay on the correct side for the selected delay, then disappear. Before it disappears, lift and try another vertical slide on the same edge without Fn. Start on the other side or in the middle as a negative control: it must not change a level. Try switching sides with Fn held: the glow and bar should move to the new side. Try a two-finger scroll without holding Fn; it should remain normal.
-- If Fn triggers an OS feature or cannot be detected, choose **Hold key > Option** and repeat. Make sure you hold the key before touching the edge. If using a monitor or fixed digital audio device, brightness still targets the MacBook panel; a non-adjustable audio device is left alone.
-- If an expected step fails, check the menu status and note the macOS version, whether Option works, and which edge failed. **Pause trackpad controls** is the immediate off switch. **Open at login** is off until you enable it from the menu.
+- Use the MacBook's built-in panel and speakers. Move the pointer with no key held and confirm it behaves normally.
+- Hold Fn, then slide up and down near the far right. Volume should change and a blue bar should appear at the right. Repeat at the far left for an amber brightness bar. Start in the middle as a negative control: no level should change.
+- Lift or release Fn to stop the active slide. The bar should linger for the configured delay. In full mode, try another deliberate vertical slide on that same trackpad edge, without Fn, before the bar disappears. It should resume the same control. In Basic mode, the pointer stays live and every slide requires Fn.
+- If a step fails, share the failing edge, whether Option works, and the app's **Permission status…**. **Pause trackpad controls** is the immediate off switch. Launch-at-login is opt-in.
 
-To uninstall: turn off **Open at login** if enabled, quit, remove the app from `~/Applications`, and remove its Accessibility and Input Monitoring permissions in System Settings.
+To uninstall, disable **Open at login** if enabled, quit the app, remove it from `~/Applications`, and remove its entry from the corresponding macOS input privacy pane.
 
 ## Files and validation
 
-- `TrackpadControls.swift`: AppKit menu, permission handling, pointer gating, indicator and opt-in login item. Only the default audio device and built-in display are eligible. Touch coordinates and key state are used transiently and not saved or sent. No network requests, background daemon, dependencies or telemetry.
-- `EdgeEngine.swift`: pure Swift gesture state machine. Locks a single finger to the original edge, filters noise, and uses relative changes so touching down does not jump a setting. Stale or multiple touches release the pointer.
-- `Hardware.c` / `Hardware.h`: narrow C ABI adapter and one-frame buffer. It resolves required `MultitouchSupport` and `DisplayServices` symbols with `dlopen` / `dlsym`; neither private framework is linked at build time. If raw input is unavailable, the menu stays usable and the pointer is untouched. If brightness or volume is unavailable, that zone does not capture. A future private ABI change is not detectable in every case; don't assume this will work after a macOS update until tested.
-- `EngineTests.swift`: synthetic input assertions. Run `bash build.sh --test` on macOS or on a system with `swiftc` available.
-- `Info.plist`, `build.sh`: macOS app bundle metadata and native build/install.
+- `TrackpadControls.swift`: AppKit status menu, app permission handling, event filter, indicator and opt-in login item. Basic mode polls only public modifier-state flags; there is no global event filtering or injection in Basic mode. Touch positions and modifier state are transient. No network requests, telemetry, dependencies or background daemon.
+- `EdgeEngine.swift`, `EngineTests.swift`: relative adjustment, zone lock, continuation window, and Basic-mode modifier tests. Run `bash build.sh --test` on macOS or on a system with Swift installed.
+- `Hardware.c` / `Hardware.h`: C adapter with a one-frame buffer. It resolves `MultitouchSupport` and `DisplayServices` with `dlopen` / `dlsym`, not link-time references. If raw touch input is unavailable, it does not capture the pointer. If the default audio device or internal display has no adjustable level, the corresponding area does nothing. These are undocumented interfaces, so compatibility after an OS update needs real testing.
+- `Info.plist`, `build.sh`: app metadata and native local build/install. This is source, not a notarized download.
 
-Next only after the hardware test: configurable shortcut on the top edge, app-specific video scrub on the bottom edge, and recorded free-form shapes in the center. v1 has menu settings for modifier, HUD visibility and delay, and launch; it does not include a full zone editor or a gesture library.
+This update does not add top or bottom trackpad actions or custom shapes.
 
 Reference points for the undocumented interfaces: [MultitouchSupport contact declarations](https://github.com/machinarii/hypervibe/blob/main/MultitouchSupport.h) and [DisplayServices on an M1 Air](https://github.com/nriley/brightness/pull/36). No external source files are bundled.

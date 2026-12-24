@@ -25,7 +25,7 @@ sdk=$(xcrun --sdk macosx --show-sdk-path)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 app="$tmp/Trackpad Controls.app"
-mkdir -p "$app/Contents/MacOS" build
+mkdir -p "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/Info.plist"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 xcrun --sdk macosx clang -isysroot "$sdk" -target arm64-apple-macos14.0 -std=gnu17 \
@@ -48,9 +48,16 @@ install_to() {
   /usr/bin/ditto "$app" "$dest"
   printf 'Built: %s\n' "$dest"
 }
-install_to "$PWD/build/Trackpad Controls.app"
 if [[ "$mode" == --install ]]; then
   mkdir -p "$HOME/Applications"
-  install_to "$HOME/Applications/Trackpad Controls.app"
-  /usr/bin/open "$HOME/Applications/Trackpad Controls.app"
+  installed="$HOME/Applications/Trackpad Controls.app"
+  install_to "$installed"
+  /usr/bin/codesign --verify --strict "$installed"
+  version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")
+  printf 'Installed Trackpad Controls %s. Open its menu in the macOS menu bar.\n' "$version"
+  printf 'Basic mode can control the sliders without freezing the pointer. For full mode, see Input permission settings in the app menu.\n'
+  /usr/bin/open "$installed"
+else
+  mkdir -p build
+  install_to "$PWD/build/Trackpad Controls.app"
 fi

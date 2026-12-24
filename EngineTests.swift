@@ -46,6 +46,13 @@
         precondition(resume.update(frame(2, 0.04, 0.5, seconds: 1.8), now: 1.8, edgeWidth: 0.14) == nil && resume.edge == nil, "Pause window expires")
         resume.begin(edge: .left, seconds: 0, now: 1, after: frame(1, 0, 0, contacts: 0), requireLift: false)
         precondition(resume.edge == nil, "Immediate hide also disables continuation")
+        var modifier = ModifierLatch(initiallyDown: true)
+        precondition(modifier.update(isDown: true) == .unchanged, "No auto-arm if the key was down before startup")
+        precondition(modifier.update(isDown: false) == .released)
+        precondition(modifier.update(isDown: false) == .unchanged)
+        precondition(modifier.update(isDown: true) == .pressed)
+        precondition(modifier.update(isDown: true) == .unchanged, "A held key cannot repeatedly arm")
+        precondition(modifier.update(isDown: false) == .released)
         print("EdgeEngine: all gesture and level checks passed")
     }
 }

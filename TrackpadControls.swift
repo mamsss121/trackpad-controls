@@ -228,6 +228,9 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var timer: Timer?
+    private var modifierWatch: Timer?
+    private var basicModifier = ModifierLatch(initiallyDown: false)
+    private var rawStarted = false
     private var engine = EdgeEngine()
     private var control: ActiveControl?
     private var continuation = EdgeContinuation()
@@ -261,6 +264,10 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         refreshHardware()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        recheckPermission()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         stopHardware()
@@ -279,35 +286,102 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private func refreshHardware() {
         stopHardware()
         guard enabled, !slept else { status = "Paused"; return }
-        guard AXIsProcessTrusted() else { status = "Accessibility permission needed"; return }
         guard TCStartTrackpad() else { status = "Built-in trackpad unavailable"; return }
-        let events: [CGEventType] = [.flagsChanged, .keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
-        let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-        guard let newTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+        rawStarted = true
+        recheckPermission()
+    }
+
+    private static let captureEvents: [CGEventType] = [.flagsChanged, .keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+
+    private func recheckPermission() {
+        guard rawStarted, enabled, !slept else { return }
+        if let tap, !CGEvent.tapIsEnabled(tap: tap) {
+            disarm(linger: false)
+            removeEventTap()
+        }
+        if tap == nil { installEventTapIfAllowed() }
+        status = readyStatus
+        if tap == nil { startModifierWatch() }
+    }
+
+    private func installEventTapIfAllowed() {
+        let mask = Self.captureEvents.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+        // The OS decides which events this process can filter. A successful call
+        // may still omit some requested events, so check our tap's actual mask.
+        guard let candidate = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: mask, callback: { _, type, event, ref in
                 guard let ref else { return Unmanaged.passUnretained(event) }
                 let owner = Unmanaged<Controller>.fromOpaque(ref).takeUnretainedValue()
                 return owner.handleEvent(type, event: event)
-            }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
-            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newTap, 0) else {
-            TCStopTrackpad()
-            status = "Input access unavailable (see Help)"
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
+        guard Self.tapHasEvents(mask), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, candidate, 0) else {
+            CFMachPortInvalidate(candidate)
             return
         }
-        tap = newTap
+        modifierWatch?.invalidate()
+        modifierWatch = nil
+        disarm(linger: false)
+        tap = candidate
         tapSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: newTap, enable: true)
-        status = "Ready · hold \(modifier.rawValue)"
+        CGEvent.tapEnable(tap: candidate, enable: true)
+        if !CGEvent.tapIsEnabled(tap: candidate) { removeEventTap() }
     }
 
-    private func stopHardware() {
-        gestureInhibited = false
-        disarm(linger: false)
+    private static func tapHasEvents(_ mask: CGEventMask) -> Bool {
+        var count: UInt32 = 0
+        guard CGGetEventTapList(0, nil, &count) == .success, count > 0, count < 512 else { return false }
+        let info = UnsafeMutablePointer<CGEventTapInformation>.allocate(capacity: Int(count))
+        defer { info.deallocate() }
+        let capacity = count
+        guard CGGetEventTapList(capacity, info, &count) == .success else { return false }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        return UnsafeBufferPointer(start: info, count: Int(min(count, capacity))).contains {
+            $0.tappingProcess == pid && $0.tapPoint == .cgSessionEventTap && $0.options == .defaultTap &&
+            $0.eventsOfInterest & mask == mask
+        }
+    }
+
+    private var readyStatus: String {
+        tap == nil ? "Basic mode · hold \(modifier.rawValue) · pointer stays live" : "Ready · hold \(modifier.rawValue)"
+    }
+
+    private func startModifierWatch() {
+        guard modifierWatch == nil else { return }
+        // This public query reads the current modifier state, not keyboard events.
+        // No cursor filtering, event injection or modifier-free continuation here.
+        basicModifier = ModifierLatch(initiallyDown: modifier.matches(CGEventSource.flagsState(.hidSystemState)))
+        let watch = Timer(timeInterval: 1.0 / 16.0, repeats: true) { [weak self] _ in self?.pollModifier() }
+        watch.tolerance = 0.012
+        modifierWatch = watch
+        RunLoop.main.add(watch, forMode: .common)
+    }
+
+    private func pollModifier() {
+        guard rawStarted, tap == nil else { return }
+        let down = modifier.matches(CGEventSource.flagsState(.hidSystemState))
+        switch basicModifier.update(isDown: down) {
+        case .pressed: arm()
+        case .released: if held { releaseModifier() }
+        case .unchanged: break
+        }
+    }
+
+    private func removeEventTap() {
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
         tap = nil
         tapSource = nil
+    }
+
+    private func stopHardware() {
+        rawStarted = false
+        modifierWatch?.invalidate()
+        modifierWatch = nil
+        basicModifier = ModifierLatch(initiallyDown: false)
+        gestureInhibited = false
+        disarm(linger: false)
+        removeEventTap()
         TCStopTrackpad()
     }
 
@@ -392,7 +466,9 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         } else if let ending, let sample {
             let delay = defaults.bool(forKey: "hideIndicator") ? 0 : indicatorLinger.seconds
             hud.hide(after: delay)
-            continuation.begin(edge: ending.zone, seconds: delay, now: TCMonotonicNow(), after: sample, requireLift: sample.contacts != 0)
+            if tap != nil {
+                continuation.begin(edge: ending.zone, seconds: delay, now: TCMonotonicNow(), after: sample, requireLift: sample.contacts != 0)
+            }
         }
     }
 
@@ -430,7 +506,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             finishControl(linger: true, sample: sample)
         }
         if let control {
-            status = "Ready · hold \(modifier.rawValue)"
+            status = readyStatus
             if !defaults.bool(forKey: "hideIndicator") {
                 hudIsLoaded = true
                 hud.show(edge: control.zone, level: control.level)
@@ -439,7 +515,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        if tap == nil && enabled && !slept && AXIsProcessTrusted() && status == "Accessibility permission needed" { refreshHardware() }
+        if rawStarted && (tap == nil || tap.map { !CGEvent.tapIsEnabled(tap: $0) } == true) { recheckPermission() }
         menu.removeAllItems()
         let title = NSMenuItem(title: status, action: nil, keyEquivalent: "")
         title.isEnabled = false
@@ -467,8 +543,9 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         menu.addItem(durationItem)
         add("Open at login", #selector(toggleLogin(_:)), to: menu).state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
-        add("Request Accessibility access", #selector(requestAccess(_:)), to: menu)
+        add("Input permission settings…", #selector(requestAccess(_:)), to: menu)
         add("Reconnect / recheck access", #selector(reconnect(_:)), to: menu)
+        add("Permission status…", #selector(permissionStatus(_:)), to: menu)
         add("Help", #selector(help(_:)), to: menu)
         menu.addItem(.separator())
         add("Quit Trackpad Controls", #selector(quit(_:)), to: menu)
@@ -514,13 +591,41 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             showAlert("Open at login could not be changed", "Move Trackpad Controls to Applications first. \(error.localizedDescription)")
         }
     }
-    @objc private func requestAccess(_ sender: NSMenuItem) {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        if AXIsProcessTrustedWithOptions(options) { refreshHardware() }
+    private var permissionPane: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        if version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3) {
+            return "System & App Protection Override"
+        }
+        return version.majorVersion == 27 ? "Device Control and Data Access" : "Accessibility"
     }
-    @objc private func reconnect(_ sender: NSMenuItem) { refreshHardware() }
+
+    @objc private func requestAccess(_ sender: NSMenuItem) {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let anchor: String
+        if version.majorVersion >= 27 {
+            anchor = version.majorVersion == 27 && version.minorVersion < 3 ? "?Privacy_Accessibility" : ""
+        } else {
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options) // The result does not wait for the prompt.
+            anchor = "?Privacy_Accessibility"
+        }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security" + anchor) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    @objc private func reconnect(_ sender: NSMenuItem) {
+        if rawStarted { recheckPermission() } else { refreshHardware() }
+    }
+    @objc private func permissionStatus(_ sender: NSMenuItem) {
+        if rawStarted { recheckPermission() }
+        let build = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
+        let ax = AXIsProcessTrusted() ? "Yes" : "No"
+        let eventFilter = tap == nil ? "Not available" : "Active"
+        let trackpad = rawStarted ? "Detected" : "Not started"
+        showAlert("Input permission status", "Version: \(build)\nAccessibility trust: \(ax)\nEvent filter: \(eventFilter)\nRaw trackpad: \(trackpad)\n\nApp: \(Bundle.main.bundlePath)\n\nSettings: Privacy & Security > \(permissionPane)")
+    }
     @objc private func help(_ sender: NSMenuItem) {
-        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then start a one-finger slide on the far right for volume or far left for built-in brightness. Up increases, down decreases. Lift or release the key to stop. While the bar remains visible, lift and start another vertical slide on that same edge to continue without the key.\n\nIf access is blocked, enable Trackpad Controls in System Settings > Privacy & Security > Accessibility. If mouse input still cannot be captured, check Input Monitoring. Reopen the app after changing access. If Fn opens a system feature, choose Option from Hold key. No touch data or key data leaves this app.")
+        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In Basic mode, hold the key for every slide; the pointer is not frozen.\n\nFor pointer filtering, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")
     }
     @objc private func quit(_ sender: NSMenuItem) { NSApp.terminate(nil) }
 
