@@ -89,3 +89,53 @@ struct EdgeEngine {
 func adjustedLevel(_ current: Float, delta: Float, floor: Float = 0) -> Float {
     min(1, max(floor, current + delta))
 }
+
+/// A short, same-edge follow-up without the modifier. A fresh, deliberate
+/// vertical drag is required so ordinary pointing does not change a setting.
+struct EdgeContinuation {
+    private(set) var edge: Edge?
+    private var deadline = 0.0
+    private var lastSequence: UInt64 = 0
+    private var waitingForLift = false
+    private var candidate: TouchFrame?
+
+    mutating func begin(edge: Edge, seconds: Double, now: Double, after frame: TouchFrame, requireLift: Bool) {
+        cancel()
+        guard seconds > 0 else { return }
+        self.edge = edge
+        deadline = now + seconds
+        lastSequence = frame.sequence
+        waitingForLift = requireLift
+    }
+
+    mutating func cancel() {
+        edge = nil
+        candidate = nil
+        waitingForLift = false
+    }
+
+    mutating func update(_ frame: TouchFrame, now: Double, edgeWidth: Float) -> Edge? {
+        guard let edge else { return nil }
+        guard now < deadline else { cancel(); return nil }
+        guard frame.sequence != lastSequence, now >= frame.seconds - 0.02,
+              now - frame.seconds <= 0.16 else { return nil }
+        lastSequence = frame.sequence
+        if frame.contacts == 0 {
+            waitingForLift = false
+            candidate = nil
+            return nil
+        }
+        guard frame.contacts == 1 else { cancel(); return nil }
+        guard !waitingForLift else { return nil }
+        guard (0...1).contains(frame.x), (0...1).contains(frame.y),
+              (edge == .left ? frame.x <= edgeWidth : frame.x >= 1 - edgeWidth) else { cancel(); return nil }
+        guard let first = candidate else { candidate = frame; return nil }
+        guard first.finger == frame.finger else { cancel(); return nil }
+        let horizontal = abs(frame.x - first.x)
+        let vertical = abs(frame.y - first.y)
+        if horizontal > 0.03 && horizontal >= vertical { cancel(); return nil }
+        guard vertical >= 0.018, vertical >= 1.5 * horizontal else { return nil }
+        cancel()
+        return edge
+    }
+}

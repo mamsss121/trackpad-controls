@@ -20,13 +20,92 @@ private enum Modifier: String, CaseIterable {
     }
 }
 
+private enum IndicatorLinger: Int, CaseIterable {
+    case immediate = 0, short = 750, standard = 1500, long = 3000
+
+    var seconds: TimeInterval { Double(rawValue) / 1000 }
+    var title: String {
+        switch self {
+        case .immediate: return "Hide immediately"
+        case .short: return "0.75 seconds"
+        case .standard: return "1.5 seconds"
+        case .long: return "3 seconds"
+        }
+    }
+}
+
+private func accentColor(for edge: Edge) -> NSColor {
+    edge == .left ? NSColor(srgbRed: 1.0, green: 0.76, blue: 0.35, alpha: 1)
+                  : NSColor(srgbRed: 0.36, green: 0.80, blue: 1.0, alpha: 1)
+}
+
+private final class EdgeHaloView: NSView {
+    var edge: Edge = .right
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let color = accentColor(for: edge)
+        let colors = [0.78, 0.38, 0.0].map { color.withAlphaComponent($0).cgColor }
+        guard let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray,
+                                       locations: [0, 0.32, 1]) else { return }
+        context.saveGState()
+        context.translateBy(x: edge == .left ? bounds.minX : bounds.maxX, y: bounds.midY)
+        context.scaleBy(x: bounds.width, y: bounds.height / 2)
+        context.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0,
+                                   endCenter: .zero, endRadius: 1, options: [])
+        context.restoreGState()
+    }
+}
+
+private final class EdgeMeterView: NSView {
+    var edge: Edge = .right
+    var level: Float = 0
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let accent = accentColor(for: edge)
+        let rail = NSRect(x: bounds.midX - 4, y: 55, width: 8, height: 104)
+        NSColor.white.withAlphaComponent(0.18).setFill()
+        NSBezierPath(roundedRect: rail, xRadius: 4, yRadius: 4).fill()
+        let fillHeight = rail.height * CGFloat(level)
+        if fillHeight > 0 {
+            let fill = NSRect(x: rail.minX, y: rail.minY, width: rail.width, height: fillHeight)
+            let r = min(4, fillHeight / 2)
+            accent.setFill()
+            NSBezierPath(roundedRect: fill, xRadius: r, yRadius: r).fill()
+        }
+        let knobY = rail.minY + fillHeight
+        accent.setFill()
+        NSBezierPath(roundedRect: NSRect(x: rail.midX - 8, y: knobY - 2.5, width: 16, height: 5),
+                     xRadius: 2.5, yRadius: 2.5).fill()
+    }
+}
+
 private final class ZoneIndicator {
     private let panel: NSPanel
-    private let label = NSTextField(labelWithString: "")
+    private let haloPanel: NSPanel
+    private let halo = EdgeHaloView()
+    private let meter: EdgeMeterView
+    private let title = NSTextField(labelWithString: "")
+    private let value = NSTextField(labelWithString: "")
+    private let icon = NSImageView()
+    private var hideTimer: Timer?
+    private var lastEdge: Edge?
 
     init() {
-        let frame = NSRect(x: 0, y: 0, width: 206, height: 42)
+        let frame = NSRect(x: 0, y: 0, width: 122, height: 218)
+        meter = EdgeMeterView(frame: frame)
         panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        haloPanel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        haloPanel.isOpaque = false
+        haloPanel.backgroundColor = .clear
+        haloPanel.hasShadow = false
+        haloPanel.ignoresMouseEvents = true
+        haloPanel.hidesOnDeactivate = false
+        haloPanel.level = .floating
+        haloPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        haloPanel.contentView = halo
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -40,37 +119,88 @@ private final class ZoneIndicator {
         background.blendingMode = .behindWindow
         background.state = .active
         background.wantsLayer = true
-        background.layer?.cornerRadius = 12
+        background.layer?.cornerRadius = 17
         background.layer?.masksToBounds = true
-        label.frame = frame.insetBy(dx: 9, dy: 11)
-        label.alignment = .center
-        label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-        label.textColor = .labelColor
-        background.addSubview(label)
+        let tint = NSView(frame: frame)
+        tint.wantsLayer = true
+        tint.layer?.backgroundColor = NSColor(srgbRed: 0.07, green: 0.09, blue: 0.12, alpha: 0.68).cgColor
+        background.addSubview(tint)
+        background.addSubview(meter)
+
+        icon.frame = NSRect(x: frame.midX - 9, y: 186, width: 18, height: 18)
+        icon.imageScaling = .scaleProportionallyDown
+        icon.contentTintColor = NSColor.white.withAlphaComponent(0.82)
+        title.frame = NSRect(x: 18, y: 167, width: 86, height: 15)
+        title.alignment = .center
+        title.font = .systemFont(ofSize: 11, weight: .medium)
+        title.textColor = NSColor.white.withAlphaComponent(0.78)
+        value.frame = NSRect(x: 18, y: 18, width: 86, height: 25)
+        value.alignment = .center
+        value.font = .monospacedDigitSystemFont(ofSize: 19, weight: .semibold)
+        value.textColor = .white
+        background.addSubview(icon)
+        background.addSubview(title)
+        background.addSubview(value)
         panel.contentView = background
     }
 
-    func show(_ text: String) {
-        label.stringValue = text
-        guard !panel.isVisible else { return }
+    func show(edge: Edge, level: Float) {
+        hideTimer?.invalidate()
+        hideTimer = nil
+        let edgeChanged = lastEdge != edge
+        if edgeChanged {
+            let isVolume = edge == .right
+            title.stringValue = isVolume ? "Volume" : "Brightness"
+            icon.image = NSImage(systemSymbolName: isVolume ? "speaker.wave.2.fill" : "sun.max.fill",
+                                 accessibilityDescription: nil)
+            lastEdge = edge
+        }
+        let level = adjustedLevel(level, delta: 0)
+        value.stringValue = "\(Int((level * 100).rounded()))%"
+        meter.edge = edge
+        meter.level = level
+        meter.needsDisplay = true
+        guard edgeChanged || !panel.isVisible else { return }
         let builtIn = NSScreen.screens.first { screen in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
             return CGDisplayIsBuiltin(number.uint32Value) != 0
         }
-        guard let area = (builtIn ?? NSScreen.main)?.visibleFrame else { return }
-        panel.setFrameOrigin(NSPoint(x: area.midX - panel.frame.width / 2, y: area.minY + 76))
-        panel.orderFrontRegardless()
+        guard let screen = builtIn ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        let x = edge == .left ? area.minX + 20 : area.maxX - panel.frame.width - 20
+        panel.setFrameOrigin(NSPoint(x: x, y: area.midY - panel.frame.height / 2))
+        let haloHeight = min(390, area.height * 0.46)
+        let haloWidth: CGFloat = 19
+        let haloX = edge == .left ? screen.frame.minX : screen.frame.maxX - haloWidth
+        haloPanel.setFrame(NSRect(x: haloX, y: area.midY - haloHeight / 2, width: haloWidth, height: haloHeight), display: false)
+        halo.edge = edge
+        halo.needsDisplay = true
+        if !haloPanel.isVisible { haloPanel.orderFrontRegardless() }
+        if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
-    func hide() { panel.orderOut(nil) }
+    func hide(after delay: TimeInterval) {
+        hideTimer?.invalidate()
+        hideTimer = nil
+        guard panel.isVisible else { return }
+        guard delay > 0 else { hide(); return }
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in self?.hide() }
+        hideTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func hide() {
+        hideTimer?.invalidate()
+        hideTimer = nil
+        panel.orderOut(nil)
+        haloPanel.orderOut(nil)
+    }
 }
 
 private struct ActiveControl {
     let zone: Edge
     let id: UInt32
     var level: Float
-
-    var name: String { zone == .right ? "Volume" : "Brightness" }
 
     init?(zone: Edge) {
         var id: UInt32 = 0
@@ -100,7 +230,9 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var timer: Timer?
     private var engine = EdgeEngine()
     private var control: ActiveControl?
+    private var continuation = EdgeContinuation()
     private var held = false
+    private var handsFree = false
     private var gestureInhibited = false
     private var slept = false
     private var status = "Starting…"
@@ -108,6 +240,10 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var enabled: Bool { !defaults.bool(forKey: "paused") }
     private var modifier: Modifier {
         Modifier(rawValue: defaults.string(forKey: "modifier") ?? "") ?? .fn
+    }
+    private var indicatorLinger: IndicatorLinger {
+        guard let value = defaults.object(forKey: "indicatorLinger") as? Int else { return .standard }
+        return IndicatorLinger(rawValue: value) ?? .standard
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -145,7 +281,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         guard enabled, !slept else { status = "Paused"; return }
         guard AXIsProcessTrusted() else { status = "Accessibility permission needed"; return }
         guard TCStartTrackpad() else { status = "Built-in trackpad unavailable"; return }
-        let events: [CGEventType] = [.flagsChanged, .keyDown, .mouseMoved]
+        let events: [CGEventType] = [.flagsChanged, .keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
         let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         guard let newTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: mask, callback: { _, type, event, ref in
@@ -167,7 +303,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func stopHardware() {
         gestureInhibited = false
-        disarm()
+        disarm(linger: false)
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
         tap = nil
@@ -177,21 +313,24 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func handleEvent(_ type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByUserInput || type == .tapDisabledByTimeout {
-            disarm()
+            disarm(linger: false)
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        // No key codes, text, click, or scroll data are read, stored or sent.
-        if !modifier.matches(event.flags) {
-            if held { disarm() }
+        // Event categories and modifier flags only: no key codes, text or scroll values.
+        if type == .keyDown || type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown || type == .scrollWheel {
+            if held || handsFree || continuation.edge != nil { disarm(linger: false) }
+            if type == .keyDown { gestureInhibited = modifier.matches(event.flags) }
+            return Unmanaged.passUnretained(event)
+        }
+        let matches = modifier.matches(event.flags)
+        if !matches {
+            if held { releaseModifier() }
             gestureInhibited = false
-        } else if type == .keyDown {
-            if held { disarm() }
-            gestureInhibited = true // Ordinary keyboard shortcuts keep working.
         } else if !held && !gestureInhibited && type == .flagsChanged {
             arm()
         }
-        if type == .mouseMoved, held, control != nil {
+        if type == .mouseMoved, (held || handsFree), control != nil {
             let frame = TCLatestFrame()
             let age = TCMonotonicNow() - frame.seconds
             if frame.contacts == 1 && age >= 0 && age <= engine.maxFrameAge { return nil }
@@ -200,54 +339,103 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func arm() {
+        if !handsFree { engine.reset() }
+        continuation.cancel()
         held = true
-        engine.reset()
+        handsFree = false
+        startTimerIfNeeded()
+    }
+
+    private func startTimerIfNeeded() {
+        guard timer == nil else { return }
         let timer = Timer(timeInterval: 1.0 / 40.0, repeats: true) { [weak self] _ in self?.tick() }
         timer.tolerance = 0.005
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func disarm() {
+    private func stopTimer() {
         timer?.invalidate()
         timer = nil
+    }
+
+    private func disarm(linger: Bool) {
+        stopTimer()
         held = false
-        control = nil
+        handsFree = false
+        finishControl(linger: linger, sample: nil)
         engine.reset()
-        if hudIsLoaded { hud.hide() }
     }
 
     private var hudIsLoaded = false
 
-    private func tick() {
-        let flags = CGEventSource.flagsState(.hidSystemState)
-        guard modifier.matches(flags) else { disarm(); return }
+    private func latestSample() -> TouchFrame {
         let frame = TCLatestFrame()
-        let sample = TouchFrame(sequence: frame.sequence, seconds: frame.seconds, contacts: Int(frame.contacts), finger: frame.finger, x: frame.x, y: frame.y)
-        guard let effect = engine.update(sample, now: TCMonotonicNow()) else { return }
+        return TouchFrame(sequence: frame.sequence, seconds: frame.seconds, contacts: Int(frame.contacts), finger: frame.finger, x: frame.x, y: frame.y)
+    }
+
+    private func releaseModifier() {
+        held = false
+        finishControl(linger: true, sample: latestSample())
+        engine.reset()
+        if continuation.edge == nil { stopTimer() }
+    }
+
+    private func finishControl(linger: Bool, sample: TouchFrame?) {
+        let ending = control
+        control = nil
+        handsFree = false
+        guard hudIsLoaded else { return }
+        if !linger {
+            continuation.cancel()
+            hud.hide()
+        } else if let ending, let sample {
+            let delay = defaults.bool(forKey: "hideIndicator") ? 0 : indicatorLinger.seconds
+            hud.hide(after: delay)
+            continuation.begin(edge: ending.zone, seconds: delay, now: TCMonotonicNow(), after: sample, requireLift: sample.contacts != 0)
+        }
+    }
+
+    private func tick() {
+        if held && !modifier.matches(CGEventSource.flagsState(.hidSystemState)) { releaseModifier() }
+        let sample = latestSample()
+        let now = TCMonotonicNow()
+        if !held && !handsFree {
+            guard continuation.update(sample, now: now, edgeWidth: engine.edgeWidth) != nil else {
+                if continuation.edge == nil { stopTimer() }
+                return
+            }
+            handsFree = true
+            engine.reset()
+        }
+        guard let effect = engine.update(sample, now: now) else { return }
         switch effect {
         case let .begin(edge):
+            continuation.cancel()
+            let wasHandsFree = handsFree
             control = ActiveControl(zone: edge)
             if control == nil {
                 status = edge == .right ? "Current audio output has no adjustable volume" : "Built-in display brightness unavailable"
+                finishControl(linger: false, sample: nil)
                 _ = engine.cancelUntilLift()
+                if wasHandsFree { stopTimer() }
             }
         case let .move(_, delta):
             if control?.move(delta) != true {
                 status = "System control became unavailable; lift and try again"
-                control = nil
+                finishControl(linger: false, sample: nil)
                 _ = engine.cancelUntilLift()
             }
         case .end:
-            control = nil
+            finishControl(linger: true, sample: sample)
         }
         if let control {
             status = "Ready · hold \(modifier.rawValue)"
             if !defaults.bool(forKey: "hideIndicator") {
                 hudIsLoaded = true
-                hud.show("\(control.name)   \(Int((control.level * 100).rounded()))%")
+                hud.show(edge: control.zone, level: control.level)
             }
-        } else if hudIsLoaded { hud.hide() }
+        }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -268,6 +456,15 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         modifierItem.submenu = choices
         menu.addItem(modifierItem)
         add("Show zone indicator", #selector(toggleIndicator(_:)), to: menu).state = defaults.bool(forKey: "hideIndicator") ? .off : .on
+        let durationItem = NSMenuItem(title: "Keep indicator visible", action: nil, keyEquivalent: "")
+        let durations = NSMenu()
+        for duration in IndicatorLinger.allCases {
+            let option = add(duration.title, #selector(changeLinger(_:)), to: durations)
+            option.representedObject = duration.rawValue
+            option.state = duration == indicatorLinger ? .on : .off
+        }
+        durationItem.submenu = durations
+        menu.addItem(durationItem)
         add("Open at login", #selector(toggleLogin(_:)), to: menu).state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
         add("Request Accessibility access", #selector(requestAccess(_:)), to: menu)
@@ -295,7 +492,14 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
     @objc private func toggleIndicator(_ sender: NSMenuItem) {
         defaults.set(!defaults.bool(forKey: "hideIndicator"), forKey: "hideIndicator")
+        continuation.cancel()
         if hudIsLoaded { hud.hide() }
+    }
+    @objc private func changeLinger(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? Int, IndicatorLinger(rawValue: raw) != nil else { return }
+        defaults.set(raw, forKey: "indicatorLinger")
+        continuation.cancel()
+        if control == nil && hudIsLoaded { hud.hide() }
     }
     @objc private func toggleLogin(_ sender: NSMenuItem) {
         let service = SMAppService.mainApp
@@ -316,7 +520,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
     @objc private func reconnect(_ sender: NSMenuItem) { refreshHardware() }
     @objc private func help(_ sender: NSMenuItem) {
-        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then start a one-finger slide on the far right for volume or far left for built-in brightness. Up increases, down decreases. Lift or release the key to stop.\n\nIf access is blocked, enable Trackpad Controls in System Settings > Privacy & Security > Accessibility. If mouse input still cannot be captured, check Input Monitoring. Reopen the app after changing access. If Fn opens a system feature, choose Option from Hold key. No touch data or key data leaves this app.")
+        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then start a one-finger slide on the far right for volume or far left for built-in brightness. Up increases, down decreases. Lift or release the key to stop. While the bar remains visible, lift and start another vertical slide on that same edge to continue without the key.\n\nIf access is blocked, enable Trackpad Controls in System Settings > Privacy & Security > Accessibility. If mouse input still cannot be captured, check Input Monitoring. Reopen the app after changing access. If Fn opens a system feature, choose Option from Hold key. No touch data or key data leaves this app.")
     }
     @objc private func quit(_ sender: NSMenuItem) { NSApp.terminate(nil) }
 
