@@ -9,11 +9,16 @@ import SwiftUI
 @available(macOS 26.0, *)
 private struct LiquidGlassSurface: View {
     let size: CGSize
+    let clear: Bool
+
+    // The level bar follows Apple's volume bar: clear glass with a slight dimming
+    // so the white symbols stay readable over bright windows.
+    private var glass: Glass { clear ? .clear.tint(.black.opacity(0.165)) : .regular }
 
     var body: some View {
         Color.clear
             .frame(width: size.width, height: size.height)
-            .glassEffect(.regular, in: Capsule())
+            .glassEffect(glass, in: Capsule())
             .environment(\.colorScheme, .dark)
             .accessibilityHidden(true)
             .allowsHitTesting(false)
@@ -60,7 +65,7 @@ private final class SegmentedMeterView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let height: CGFloat = 4
-        let gap: CGFloat = 1.5
+        let gap: CGFloat = 1
         guard bounds.width > CGFloat(segmentCount - 1) * gap else { return }
         let track = NSRect(x: 0, y: bounds.midY - height / 2, width: bounds.width, height: height)
         let segmentWidth = (track.width - CGFloat(segmentCount - 1) * gap) / CGFloat(segmentCount)
@@ -70,11 +75,11 @@ private final class SegmentedMeterView: NSView {
         for index in 0..<segmentCount {
             let x = track.minX + CGFloat(index) * (segmentWidth + gap)
             let segment = NSRect(x: x, y: track.minY, width: segmentWidth, height: height)
-            NSColor.white.withAlphaComponent(0.17).setFill()
+            NSColor.white.withAlphaComponent(0.43).setFill()
             NSBezierPath(rect: segment).fill()
             let portion = min(1, max(0, scaledLevel - CGFloat(index)))
             if portion > 0 {
-                NSColor.white.withAlphaComponent(0.94).setFill()
+                NSColor.white.setFill()
                 NSBezierPath(rect: NSRect(x: x, y: track.minY, width: segmentWidth * portion, height: height)).fill()
             }
         }
@@ -96,12 +101,12 @@ private enum HUDWindow {
         return panel
     }
 
-    static func surface(frame: NSRect) -> NSView {
+    static func surface(frame: NSRect, clear: Bool = false) -> NSView {
         let surface = NSView(frame: frame)
         #if NATIVE_LIQUID_GLASS
         if #available(macOS 26.0, *) {
             // Keep AppKit's meter/guide and accessibility views above the material.
-            let glass = NSHostingView(rootView: LiquidGlassSurface(size: frame.size))
+            let glass = NSHostingView(rootView: LiquidGlassSurface(size: frame.size, clear: clear))
             glass.frame = surface.bounds
             glass.autoresizingMask = [.width, .height]
             glass.sizingOptions = []
@@ -278,16 +283,16 @@ private final class ZoneIndicator {
     private let icon = NSImageView()
     private var hideTimer: Timer?
     private var lastEdge: Edge?
+    private var lastSymbol = ""
 
     init() {
-        let frame = NSRect(x: 0, y: 0, width: 314, height: 62)
-        meter = SegmentedMeterView(frame: NSRect(x: 64, y: 0, width: 218, height: frame.height))
+        let frame = NSRect(x: 0, y: 0, width: 308, height: 64)
+        meter = SegmentedMeterView(frame: NSRect(x: 62.5, y: 0, width: 214, height: frame.height))
         panel = HUDWindow.make(frame: frame)
-        let surface = HUDWindow.surface(frame: frame)
+        let surface = HUDWindow.surface(frame: frame, clear: true)
 
-        icon.frame = NSRect(x: 20, y: 17, width: 30, height: 28)
-        icon.imageScaling = .scaleProportionallyDown
-        icon.contentTintColor = NSColor.white.withAlphaComponent(0.96)
+        icon.imageScaling = .scaleNone
+        icon.contentTintColor = .white
         icon.setAccessibilityElement(false)
         meter.setAccessibilityElement(true)
         meter.setAccessibilityRole(.levelIndicator)
@@ -304,15 +309,27 @@ private final class ZoneIndicator {
         if lastEdge != edge {
             let isVolume = edge == .right
             meter.setAccessibilityLabel(isVolume ? "Volume" : "Brightness")
-            icon.image = NSImage(systemSymbolName: isVolume ? "speaker.wave.2.fill" : "sun.max.fill",
-                                 accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 23, weight: .medium))
+            icon.frame = NSRect(x: isVolume ? 16.5 : 14.75, y: 0, width: 43, height: panel.frame.height)
             lastEdge = edge
         }
         let level = adjustedLevel(level, delta: 0)
+        updateIcon(isVolume: edge == .right, level: level)
         meter.level = level
         meter.setAccessibilityValue(Int((level * 100).rounded()))
         meter.needsDisplay = true
         HUDWindow.show(panel, at: 76)
+    }
+
+    private func updateIcon(isVolume: Bool, level: Float) {
+        // The speaker's waves follow the level; the variable symbol keeps it from shifting.
+        let waves = level <= 0 ? 0 : min(3, Int(level * 3) + 1)
+        let name = !isVolume ? "sun.max.fill" : (waves == 0 ? "speaker.slash.fill" : "speaker.wave.3.fill")
+        let symbol = isVolume ? "\(name)-\(waves)" : name
+        guard symbol != lastSymbol else { return }
+        lastSymbol = symbol
+        let value = isVolume ? Double(waves) / 3 : 1
+        icon.image = NSImage(systemSymbolName: name, variableValue: value, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 25, weight: .medium))
     }
 
     func hide(after delay: TimeInterval) {
