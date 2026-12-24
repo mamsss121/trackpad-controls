@@ -4,6 +4,12 @@ A local-only menu-bar app for Apple silicon Macs with macOS 14 or newer. Hold **
 
 **v0.1.5 display update:** Both pills use Apple’s native SwiftUI Liquid Glass when built with a compatible macOS 26-or-newer SDK and run on macOS 26 or later. Otherwise they keep the rounded translucent fill from v0.1.4. The trackpad map stays below the level bar, and both overlays remain click-through. The v0.1.2 permission recovery is unchanged. If macOS allows the input filter, the pointer pauses during a slide and you can start another deliberate slide on the same edge without Fn while the bar lingers. If the filter is denied, the app offers **Basic mode**: volume and brightness still use Fn + a slide, with no pointer freeze or Fn-free follow-up. The Accessibility indicator in System Settings is not used as the sole gate for either mode. This version cross-compiled and linked for arm64 macOS and passed the gesture tests, but The v0.1.3 controls and map worked in a hands-on MacBook test; the Liquid Glass appearance still needs an on-device visual check.
 
+## New in v0.2.0: top and bottom edges
+
+- **Screenshot:** In full mode, hold Fn and briefly rest one finger near the center of the top edge, then lift it while Fn is still down. A mere brush, drag, or second finger cancels. It runs the standard Shift-Command-3 screenshot, using macOS's usual desktop capture and save destination. The app hides its overlays first. It does not upload screenshots.
+- **Video seek:** In full mode, click a regular YouTube video or Netflix title in Safari, Chrome, Edge, or Brave, then hold Fn and slide along the bottom edge. Right goes forward and left goes back in 10-second steps. This is stepped seeking, not a frame-by-frame scrub. There is no play/pause. Start between the bottom corners; the corners still belong to the side controls. The app does nothing if it cannot verify the focused playback page or if a text field is focused. If full-screen playback hides the page from macOS Accessibility, try normal windowed playback.
+- **Basic mode** still adjusts volume and brightness, but cannot send screenshot or seek shortcuts. The trackpad map only shows top and bottom when these commands are available. No extensions, script injection, or page modification are needed.
+
 ## Build, update and open
 
 1. On your Mac, install Apple's **Xcode Command Line Tools** only if missing: run `xcode-select --install` in Terminal and complete Apple's installer. No full Xcode, developer account, or `sudo` needed.
@@ -13,7 +19,7 @@ A local-only menu-bar app for Apple silicon Macs with macOS 14 or newer. Hold **
 
 ## Input permission for full mode
 
-You only need this section if you want the pointer to stay still and the Fn-free follow-up. Use **Input permission settings** from the app menu. In **System Settings > Privacy & Security**, the English pane depends on macOS:
+You only need this section if you want the pointer to stay still, the Fn-free follow-up, or the two new zones. Use **Input permission settings** from the app menu. In **System Settings > Privacy & Security**, the English pane depends on macOS:
 
 | macOS | Pane |
 | --- | --- |
@@ -28,6 +34,7 @@ Use **+** to add `~/Applications/Trackpad Controls.app` and switch it on, then c
 - Use the MacBook's built-in panel and speakers. Move the pointer with no key held and confirm it behaves normally.
 - Hold Fn with no finger on the pad: the trackpad map should appear near the bottom with a sun on the left and a speaker on the right. Touch the middle and check that the dot shows your position without lighting either edge. Lift, then slide up and down near the far right. Volume should change, and a bottom-center bar should appear with a speaker icon, and the map should sit just below it and its right edge should brighten. On a light background, check that the native material is confined to the pill shape, without bright rectangular patches outside it. Repeat at the far left; the same bar should show a sun icon. Start in the middle as a negative control: no level should change.
 - Lift or release Fn to stop the active slide. The bar should linger for the configured delay. In full mode, try another deliberate vertical slide on that same trackpad edge, without Fn, before the bar disappears. It should resume the same control. In Basic mode, the pointer stays live and every slide requires Fn.
+- In full mode, try one top-edge screenshot from a normal desktop app. Then, from a focused YouTube or Netflix player, test one short drag each way and check the playback time changes without pausing. In a blank browser tab or a text field, the bottom edge should do nothing.
 - If a step fails, share the failing edge, whether Option works, and the app's **Permission status…**. **Pause trackpad controls** is the immediate off switch. Launch-at-login is opt-in.
 
 To uninstall, disable **Open at login** if enabled, quit the app, remove it from `~/Applications`, and remove its entry from the corresponding macOS input privacy pane.
@@ -39,6 +46,6 @@ To uninstall, disable **Open at login** if enabled, quit the app, remove it from
 - `Hardware.c` / `Hardware.h`: C adapter with a one-frame buffer. It resolves `MultitouchSupport` and `DisplayServices` with `dlopen` / `dlsym`, not link-time references. If raw touch input is unavailable, it does not capture the pointer. If the default audio device or internal display has no adjustable level, the corresponding area does nothing. These are undocumented interfaces, so compatibility after an OS update needs real testing.
 - `Info.plist`, `build.sh`: app metadata and native local build/install. This is source, not a notarized download.
 
-This update does not add top or bottom trackpad actions or custom shapes.
+The two command zones use standard macOS/browser shortcuts only. Gesture state and focused playback-page checks are transient; no URLs, touch positions, or keys are logged.
 
 Reference points for the undocumented interfaces: [MultitouchSupport contact declarations](https://github.com/machinarii/hypervibe/blob/main/MultitouchSupport.h) and [DisplayServices on an M1 Air](https://github.com/nriley/brightness/pull/36). No external source files are bundled.

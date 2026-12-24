@@ -1,3 +1,5 @@
+import Foundation
+
 @main enum EngineTests {
     private static func frame(_ n: UInt64, _ x: Float, _ y: Float, contacts: Int = 1, finger: Int32 = 11, seconds: Double = 1) -> TouchFrame {
         TouchFrame(sequence: n, seconds: seconds, contacts: contacts, finger: finger, x: x, y: y)
@@ -53,6 +55,43 @@
         precondition(modifier.update(isDown: true) == .pressed)
         precondition(modifier.update(isDown: true) == .unchanged, "A held key cannot repeatedly arm")
         precondition(modifier.update(isDown: false) == .released)
-        print("EdgeEngine: all gesture and level checks passed")
+        var commands = CommandGestures()
+        func command(_ n: UInt64, _ x: Float, _ y: Float, _ time: Double, contacts: Int = 1,
+                     now: Double? = nil) -> (consumed: Bool, effect: CommandGestures.Effect?) {
+            commands.update(frame(n, x, y, contacts: contacts, seconds: time), now: now ?? time, sideWidth: 0.14, maxAge: 0.16)
+        }
+        precondition(!command(1, 0.95, 0.96, 2).consumed, "Volume keeps priority at the top right")
+        precondition(!command(2, 0.50, 0.95, 2.05).consumed, "No cross-zone handoff during a side gesture")
+        precondition(!command(3, 0, 0, 2.10, contacts: 0).consumed, "The side engine receives the lift")
+        precondition(command(4, 0.50, 0.95, 2.15).effect == nil, "No screenshot on touchdown")
+        precondition(command(5, 0, 0, 2.23, contacts: 0).effect == nil, "Ignore a brush under 100 ms")
+        precondition(command(6, 0.50, 0.95, 2.26).consumed)
+        precondition(command(7, 0, 0, 2.48, contacts: 0).effect == .screenshot, "One screenshot on deliberate lift")
+        precondition(command(7, 0, 0, 2.48, contacts: 0).effect == nil, "No duplicate on repeated frame")
+        precondition(command(8, 0.50, 0.95, 2.51).consumed)
+        precondition(command(9, 0.58, 0.95, 2.62).effect == nil)
+        precondition(command(10, 0, 0, 2.74, contacts: 0).effect == nil, "Motion cancels screenshot")
+        precondition(command(11, 0.50, 0.95, 2.80).consumed)
+        precondition(command(12, 0.50, 0.95, 2.89, contacts: 2).effect == nil)
+        precondition(command(13, 0, 0, 3.02, contacts: 0).effect == nil, "Multitouch cancels screenshot")
+        precondition(command(14, 0.50, 0.95, 3.05).consumed)
+        precondition(command(15, 0, 0, 3.26, contacts: 0, now: 3.60).effect == nil, "Stale lift cannot capture")
+        precondition(command(16, 0, 0, 3.62, contacts: 0).effect == nil)
+        precondition(command(17, 0.50, 0.05, 3.65).consumed)
+        precondition(command(18, 0.54, 0.06, 3.70).effect == nil, "Ignore horizontal jitter")
+        precondition(command(19, 0.64, 0.06, 3.80).effect == .seek(forward: true))
+        precondition(command(20, 0.81, 0.06, 3.85).effect == nil, "Rate-limit seek steps")
+        precondition(command(21, 0.48, 0.06, 4.03).effect == .seek(forward: false))
+        precondition(command(22, 0.70, 0.25, 4.25).effect == nil, "Bottom drift aborts seek")
+        precondition(command(23, 0.70, 0.05, 4.28).effect == nil, "No seek restart until lift")
+        commands.arm(after: frame(1, 0.50, 0.95, seconds: 5))
+        precondition(!command(2, 0.50, 0.95, 5.20).consumed)
+        precondition(command(3, 0, 0, 5.28, contacts: 0).effect == nil, "A pre-held touch cannot capture")
+        precondition(VideoSite(url: URL(string: "https://www.youtube.com/watch?v=example")!) == .youtube)
+        precondition(VideoSite(url: URL(string: "https://www.netflix.com/watch/81234567")!) == .netflix)
+        for url in ["https://www.youtube.com/", "https://www.youtube.com/shorts/example", "https://www.youtube.com/watch?v=", "https://www.netflix.com/browse", "https://www.netflix.com/watch/", "https://www.youtube.com.example.org/watch?v=example", "http://www.youtube.com/watch?v=example"] {
+            precondition(VideoSite(url: URL(string: url)!) == nil, "Do not seek outside a supported playback page")
+        }
+        print("EdgeEngine: all gesture, level, and command checks passed")
     }
 }

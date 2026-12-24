@@ -140,34 +140,53 @@ private final class ZoneMapView: NSView {
     private let sun = NSImageView()
     private let speaker = NSImageView()
     private var active: Edge?
-    private var marker: Int?
+    private let camera = NSImageView()
+    private let seek = NSImageView()
+    private var command: CommandGestures.Zone?
+    private var marker: NSPoint?
+    private let includesCommands: Bool
     private let trackWidth: CGFloat = 72
     private let edgeWidth: CGFloat
 
-    init(frame: NSRect, edgeWidth: Float) {
+    init(frame: NSRect, edgeWidth: Float, includesCommands: Bool) {
+        self.includesCommands = includesCommands
         self.edgeWidth = CGFloat(edgeWidth)
         super.init(frame: frame)
         for (icon, symbol, x) in [(sun, "sun.max.fill", 10.0), (speaker, "speaker.wave.2.fill", 104.0)] {
-            icon.frame = NSRect(x: x, y: 6, width: 16, height: 16)
+            icon.frame = NSRect(x: x, y: frame.midY - 8, width: 16, height: 16)
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
             icon.setAccessibilityElement(false)
             addSubview(icon)
         }
+        if includesCommands {
+            for (icon, symbol, y) in [(camera, "camera", 42.0), (seek, "arrow.left.and.right", 1.0)] {
+                icon.frame = NSRect(x: 57, y: y, width: 16, height: 9)
+                icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: 9, weight: .medium))
+                icon.setAccessibilityElement(false)
+                addSubview(icon)
+            }
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel("Trackpad zones: brightness on the far left, volume on the far right")
+        setAccessibilityLabel(includesCommands ? "Trackpad zones: brightness left, volume right, screenshot top, video seek bottom" : "Trackpad zones: brightness on the far left, volume on the far right")
         updateIcons()
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func update(active: Edge?, touchX: Float?) {
-        let nextMarker = touchX.map { Int((CGFloat($0) * trackWidth).rounded()) }
-        guard self.active != active || marker != nextMarker else { return }
-        if self.active != active {
+    func update(active: Edge?, command: CommandGestures.Zone?, touch: NSPoint?) {
+        let nextMarker = touch.map {
+            NSPoint(x: ($0.x * trackWidth).rounded(), y: includesCommands ? ($0.y * 30).rounded() : 7)
+        }
+        guard self.active != active || self.command != command || marker != nextMarker else { return }
+        if self.active != active || self.command != command {
             self.active = active
-            setAccessibilityValue(active.map { $0 == .left ? "Brightness active" : "Volume active" } ?? "")
+            self.command = command
+            let label = active.map { $0 == .left ? "Brightness active" : "Volume active" }
+                ?? command.map { $0 == .screenshot ? "Screenshot zone" : "Video seek zone" }
+            setAccessibilityValue(label ?? "")
             updateIcons()
         }
         marker = nextMarker
@@ -177,11 +196,13 @@ private final class ZoneMapView: NSView {
     private func updateIcons() {
         sun.contentTintColor = NSColor.white.withAlphaComponent(active == .left ? 1 : 0.68)
         speaker.contentTintColor = NSColor.white.withAlphaComponent(active == .right ? 1 : 0.68)
+        camera.contentTintColor = NSColor.white.withAlphaComponent(command == .screenshot ? 1 : 0.68)
+        seek.contentTintColor = NSColor.white.withAlphaComponent(command == .video ? 1 : 0.68)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let track = NSRect(x: 29, y: 7, width: trackWidth, height: 14)
+        let track = NSRect(x: 29, y: includesCommands ? 11 : 7, width: trackWidth, height: includesCommands ? 30 : 14)
         let outline = NSBezierPath(roundedRect: track, xRadius: 3.5, yRadius: 3.5)
         NSGraphicsContext.saveGraphicsState()
         outline.addClip()
@@ -190,13 +211,21 @@ private final class ZoneMapView: NSView {
             NSColor.white.withAlphaComponent(active == edge ? 0.74 : 0.24).setFill()
             NSBezierPath(rect: NSRect(x: x, y: track.minY, width: width, height: track.height)).fill()
         }
+        if includesCommands {
+            let height = track.height * CGFloat(CommandGestures.edgeHeight)
+            for (zone, y) in [(CommandGestures.Zone.screenshot, track.maxY - height), (.video, track.minY)] {
+                NSColor.white.withAlphaComponent(command == zone ? 0.74 : 0.24).setFill()
+                NSBezierPath(rect: NSRect(x: track.minX + width, y: y, width: track.width - 2 * width, height: height)).fill()
+            }
+        }
         NSGraphicsContext.restoreGraphicsState()
         NSColor.white.withAlphaComponent(0.48).setStroke()
         outline.lineWidth = 0.75
         outline.stroke()
         if let marker {
-            let x = min(track.maxX - 2.75, max(track.minX + 2.75, track.minX + CGFloat(marker)))
-            let dot = NSBezierPath(ovalIn: NSRect(x: x - 2.4, y: track.midY - 2.4, width: 4.8, height: 4.8))
+            let x = min(track.maxX - 2.75, max(track.minX + 2.75, track.minX + marker.x))
+            let y = min(track.maxY - 2.75, max(track.minY + 2.75, track.minY + marker.y))
+            let dot = NSBezierPath(ovalIn: NSRect(x: x - 2.4, y: y - 2.4, width: 4.8, height: 4.8))
             NSColor.black.withAlphaComponent(0.72).setStroke()
             dot.lineWidth = 1
             dot.stroke()
@@ -210,18 +239,21 @@ private final class ZoneMap {
     private let panel: NSPanel
     private let view: ZoneMapView
 
-    init(edgeWidth: Float) {
-        let frame = NSRect(x: 0, y: 0, width: 130, height: 28)
+    let includesCommands: Bool
+
+    init(edgeWidth: Float, includesCommands: Bool) {
+        self.includesCommands = includesCommands
+        let frame = NSRect(x: 0, y: 0, width: 130, height: includesCommands ? 52 : 28)
         panel = HUDWindow.make(frame: frame)
         let surface = HUDWindow.surface(frame: frame)
-        view = ZoneMapView(frame: frame, edgeWidth: edgeWidth)
+        view = ZoneMapView(frame: frame, edgeWidth: edgeWidth, includesCommands: includesCommands)
         surface.addSubview(view)
         panel.contentView = surface
     }
 
-    func show(active: Edge?, touchX: Float?) {
-        view.update(active: active, touchX: touchX)
-        HUDWindow.show(panel, at: 38)
+    func show(active: Edge?, command: CommandGestures.Zone?, touch: NSPoint?) {
+        view.update(active: active, command: command, touch: touch)
+        HUDWindow.show(panel, at: 66 - panel.frame.height)
     }
 
     func hide() { panel.orderOut(nil) }
@@ -287,6 +319,81 @@ private final class ZoneIndicator {
     }
 }
 
+private enum CommandOutput {
+    // Virtual keys use Apple's keyboard positions, with no play/pause key.
+    private static let eventTag: Int64 = 0x5443434d44
+    private static let browsers: Set<String> = [
+        "com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser"
+    ]
+
+    static func isOwnEvent(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == eventTag &&
+            event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier)
+    }
+
+    static func screenshot() -> Bool {
+        post(key: 20, flags: [.maskCommand, .maskShift], pid: nil) // Command-Shift-3
+    }
+
+    static func seek(forward: Bool) -> Bool {
+        guard CGPreflightPostEventAccess(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              let bundle = app.bundleIdentifier, browsers.contains(bundle),
+              let site = focusedVideoSite(pid: app.processIdentifier),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return false }
+        // YouTube documents J/L (10 seconds); Netflix documents left/right arrows (10 seconds).
+        let key: CGKeyCode = site == .youtube ? (forward ? 37 : 38) : (forward ? 124 : 123)
+        return post(key: key, flags: [], pid: app.processIdentifier)
+    }
+
+    private static func post(key: CGKeyCode, flags: CGEventFlags, pid: pid_t?) -> Bool {
+        guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState),
+              let press = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+              let release = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
+        for event in [press, release] {
+            event.flags = flags
+            event.setIntegerValueField(.eventSourceUserData, value: eventTag)
+            if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+        }
+        return true
+    }
+
+    private static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    private static func asElement(_ value: CFTypeRef?) -> AXUIElement? {
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func focusedVideoSite(pid: pid_t) -> VideoSite? {
+        let browser = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(browser, 0.08)
+        var node = asElement(read(browser, kAXFocusedUIElementAttribute))
+        // Read only the focused tree. Never read toolbar text, page contents, or
+        // a tab list, and never send a shortcut to an unknown focused element.
+        for _ in 0..<12 {
+            guard let element = node, let role = read(element, kAXRoleAttribute) as? String else { return nil }
+            let subrole = read(element, kAXSubroleAttribute) as? String
+            if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) ||
+                subrole == "AXSearchField" || subrole == "AXSecureTextField" { return nil }
+            var selectedTextSettable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &selectedTextSettable) == .success,
+               selectedTextSettable.boolValue { return nil }
+            if role == "AXWebArea" {
+                let raw = read(element, kAXURLAttribute) ?? read(element, kAXDocumentAttribute)
+                guard let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)) else { return nil }
+                return VideoSite(url: url)
+            }
+            node = asElement(read(element, kAXParentAttribute))
+        }
+        return nil
+    }
+}
+
 private struct ActiveControl {
     let zone: Edge
     let id: UInt32
@@ -323,6 +430,8 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var basicModifier = ModifierLatch(initiallyDown: false)
     private var rawStarted = false
     private var engine = EdgeEngine()
+    private var commands = CommandGestures()
+    private var commandsEnabled = false
     private var control: ActiveControl?
     private var continuation = EdgeContinuation()
     private var held = false
@@ -482,6 +591,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
+        if CommandOutput.isOwnEvent(event) { return Unmanaged.passUnretained(event) }
         // Event categories and modifier flags only: no key codes, text or scroll values.
         if type == .keyDown || type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown || type == .scrollWheel {
             if held || handsFree || continuation.edge != nil { disarm(linger: false) }
@@ -505,6 +615,8 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func arm() {
         if !handsFree { engine.reset() }
+        commandsEnabled = tap != nil && CGPreflightPostEventAccess()
+        commands.arm(after: latestSample())
         continuation.cancel()
         held = true
         handsFree = false
@@ -526,6 +638,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func disarm(linger: Bool) {
         stopTimer()
+        commandsEnabled = false
         held = false
         handsFree = false
         zoneMap?.hide()
@@ -541,6 +654,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func releaseModifier() {
+        commandsEnabled = false
         held = false
         zoneMap?.hide()
         finishControl(linger: true, sample: latestSample())
@@ -573,11 +687,15 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         // shows a zone that actually engaged. The dot also shows a missed edge.
         defer {
             if held && !defaults.bool(forKey: "hideIndicator") {
-                if zoneMap == nil { zoneMap = ZoneMap(edgeWidth: engine.edgeWidth) }
+                if zoneMap?.includesCommands != commandsEnabled {
+                    zoneMap?.hide()
+                    zoneMap = ZoneMap(edgeWidth: engine.edgeWidth, includesCommands: commandsEnabled)
+                }
                 let age = now - sample.seconds
-                let touchX = sample.contacts == 1 && age >= -0.02 && age <= engine.maxFrameAge && (0...1).contains(sample.x)
-                    ? sample.x : nil
-                zoneMap?.show(active: control?.zone, touchX: touchX)
+                let touch = sample.contacts == 1 && age >= -0.02 && age <= engine.maxFrameAge &&
+                    (0...1).contains(sample.x) && (0...1).contains(sample.y)
+                    ? NSPoint(x: CGFloat(sample.x), y: CGFloat(sample.y)) : nil
+                zoneMap?.show(active: control?.zone, command: commandsEnabled ? commands.activeZone : nil, touch: touch)
             }
         }
         if !held && !handsFree {
@@ -587,6 +705,18 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             }
             handsFree = true
             engine.reset()
+        }
+        if held && commandsEnabled {
+            let result = commands.update(sample, now: now, sideWidth: engine.edgeWidth, maxAge: engine.maxFrameAge)
+            if let effect = result.effect {
+                switch effect {
+                case .screenshot:
+                    takeScreenshot()
+                case let .seek(forward):
+                    status = CommandOutput.seek(forward: forward) ? readyStatus : "Video seek: focus a YouTube or Netflix player"
+                }
+            }
+            if result.consumed { return }
         }
         guard let effect = engine.update(sample, now: now) else { return }
         switch effect {
@@ -615,6 +745,17 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 hudIsLoaded = true
                 hud.show(edge: control.zone, level: control.level)
             }
+        }
+    }
+
+    private func takeScreenshot() {
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        disarm(linger: false) // Don't capture the trackpad map or a lingering meter.
+        // Leave a compositor frame for the overlays to disappear.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self, self.enabled, self.rawStarted, self.tap != nil,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostPID else { return }
+            if !CommandOutput.screenshot() { self.status = "Screenshot needs full input access" }
         }
     }
 
@@ -730,7 +871,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         showAlert("Input permission status", "Version: \(build)\nAccessibility trust: \(ax)\nEvent filter: \(eventFilter)\nRaw trackpad: \(trackpad)\nHUD material: \(HUDWindow.materialDescription)\n\nApp: \(Bundle.main.bundlePath)\n\nSettings: Privacy & Security > \(permissionPane)")
     }
     @objc private func help(_ sender: NSMenuItem) {
-        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. The small trackpad map marks the edges and shows your finger while the key is held. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In Basic mode, hold the key for every slide; the pointer is not frozen.\n\nFor pointer filtering, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")
+        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. The small trackpad map marks the edges and shows your finger while the key is held. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In full mode, touch and release at the top center for a screenshot, or slide horizontally along the bottom edge with a YouTube or Netflix video focused. In Basic mode, only the side controls work and the pointer is not frozen.\n\nFor full input access, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")
     }
     @objc private func quit(_ sender: NSMenuItem) { NSApp.terminate(nil) }
 

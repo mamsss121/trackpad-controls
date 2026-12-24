@@ -1,3 +1,5 @@
+import Foundation
+
 struct TouchFrame {
     let sequence: UInt64
     let seconds: Double
@@ -149,5 +151,114 @@ struct ModifierLatch {
         guard isDown != wasDown else { return .unchanged }
         wasDown = isDown
         return isDown ? .pressed : .released
+    }
+}
+
+/// Additional commands are start-zone locked. Side edges always win in corners.
+struct CommandGestures {
+    enum Zone: Equatable { case screenshot, video }
+    enum Effect: Equatable { case screenshot, seek(forward: Bool) }
+    private enum Route { case idle, side, blocked, capture, seek }
+    private var route = Route.idle
+    private var origin: TouchFrame?
+    private var stepX: Float = 0
+    private var lastStep = -Double.infinity
+    private var lastSequence: UInt64 = 0
+    static let edgeHeight: Float = 0.16
+
+    var activeZone: Zone? {
+        switch route {
+        case .capture: return .screenshot
+        case .seek: return .video
+        default: return nil
+        }
+    }
+
+    mutating func arm(after frame: TouchFrame) {
+        self = CommandGestures()
+        lastSequence = frame.sequence
+        // A contact already down when the key was pressed can still start the
+        // existing side controls, but cannot become a screenshot or video drag.
+        if frame.contacts != 0 { route = .side }
+    }
+
+    mutating func update(_ frame: TouchFrame, now: Double, sideWidth: Float, maxAge: Double) -> (consumed: Bool, effect: Effect?) {
+        let wasCommand = route == .capture || route == .seek || route == .blocked
+        let age = now - frame.seconds
+        guard age.isFinite, age >= -0.02, age <= maxAge else {
+            if wasCommand { route = .blocked }
+            return (wasCommand, nil)
+        }
+        guard frame.sequence != lastSequence else { return (wasCommand, nil) }
+        lastSequence = frame.sequence
+        if frame.contacts == 0 {
+            let duration = frame.seconds - (origin?.seconds ?? frame.seconds)
+            let capture = route == .capture && duration >= 0.10 && duration <= 0.55
+            route = .idle
+            origin = nil
+            return (wasCommand, capture ? .screenshot : nil)
+        }
+        if route == .side { return (false, nil) }
+        if route == .blocked { return (true, nil) }
+        guard frame.contacts == 1, (0...1).contains(frame.x), (0...1).contains(frame.y) else {
+            // If the side engine saw an invalid start, pass it the lift as well.
+            route = wasCommand ? .blocked : .side
+            return (wasCommand, nil)
+        }
+        if route == .idle {
+            if frame.x <= sideWidth || frame.x >= 1 - sideWidth {
+                route = .side
+            } else if frame.y >= 1 - Self.edgeHeight {
+                route = .capture
+            } else if frame.y <= Self.edgeHeight {
+                route = .seek
+            } else {
+                route = .side
+            }
+            if route == .side { return (false, nil) }
+            origin = frame
+            stepX = frame.x
+            lastStep = -Double.infinity
+            return (true, nil)
+        }
+        guard let origin, origin.finger == frame.finger else {
+            route = .blocked
+            return (true, nil)
+        }
+        if route == .capture {
+            if abs(frame.x - origin.x) > 0.04 || abs(frame.y - origin.y) > 0.04 || frame.seconds - origin.seconds > 0.55 {
+                route = .blocked
+            }
+            return (true, nil)
+        }
+        guard abs(frame.y - origin.y) <= 0.08 else {
+            route = .blocked
+            return (true, nil)
+        }
+        let dx = frame.x - stepX
+        guard abs(dx) >= 0.115, now - lastStep >= 0.17 else { return (true, nil) }
+        stepX = frame.x
+        lastStep = now
+        return (true, .seek(forward: dx > 0))
+    }
+}
+
+enum VideoSite: Equatable {
+    case youtube, netflix
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+              url.port == nil || url.port == 443 else { return nil }
+        switch host {
+        case "youtube.com", "www.youtube.com":
+            guard url.path == "/watch", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  items.contains(where: { $0.name == "v" && !($0.value ?? "").isEmpty }) else { return nil }
+            self = .youtube
+        case "netflix.com", "www.netflix.com":
+            let parts = url.path.split(separator: "/")
+            guard parts.count == 2, parts[0] == "watch", !parts[1].isEmpty, parts[1].allSatisfy(\.isNumber) else { return nil }
+            self = .netflix
+        default: return nil
+        }
     }
 }
