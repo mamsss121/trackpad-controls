@@ -165,6 +165,10 @@ struct CommandGestures {
     private var lastStep = -Double.infinity
     private var lastSequence: UInt64 = 0
     static let edgeHeight: Float = 0.16
+    /// How long a screenshot finger may rest. Shorter contacts are brushes.
+    static let captureRest = 0.10...1.0
+    /// How long after the hold key is released a resting finger may still lift.
+    static let lateLift = 0.25
 
     var activeZone: Zone? {
         switch route {
@@ -194,7 +198,7 @@ struct CommandGestures {
         lastSequence = frame.sequence
         if frame.contacts == 0 {
             let duration = frame.seconds - (origin?.seconds ?? frame.seconds)
-            let capture = route == .capture && duration >= 0.10 && duration <= 0.55
+            let capture = route == .capture && Self.captureRest.contains(duration)
             route = .idle
             origin = nil
             return (wasCommand, capture ? .screenshot : nil)
@@ -227,7 +231,7 @@ struct CommandGestures {
             return (true, nil)
         }
         if route == .capture {
-            if abs(frame.x - origin.x) > 0.04 || abs(frame.y - origin.y) > 0.04 || frame.seconds - origin.seconds > 0.55 {
+            if abs(frame.x - origin.x) > 0.04 || abs(frame.y - origin.y) > 0.04 || frame.seconds - origin.seconds > Self.captureRest.upperBound {
                 route = .blocked
             }
             return (true, nil)

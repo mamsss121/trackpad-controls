@@ -87,6 +87,18 @@ import Foundation
         commands.arm(after: frame(1, 0.50, 0.95, seconds: 5))
         precondition(!command(2, 0.50, 0.95, 5.20).consumed)
         precondition(command(3, 0, 0, 5.28, contacts: 0).effect == nil, "A pre-held touch cannot capture")
+        for (rest, expected) in [(0.05, false), (0.12, true), (0.60, true), (0.95, true), (1.10, false)] {
+            var resting = CommandGestures()
+            var time = 10.0
+            var n: UInt64 = 1
+            while time < 10 + rest {
+                _ = resting.update(frame(n, 0.50, 0.95, seconds: time), now: time, sideWidth: 0.14, maxAge: 0.16)
+                n += 1
+                time += 0.025
+            }
+            let lift = resting.update(frame(n, 0, 0, contacts: 0, seconds: 10 + rest), now: 10 + rest, sideWidth: 0.14, maxAge: 0.16)
+            precondition((lift.effect == .screenshot) == expected, "Screenshot rest of \(rest) seconds")
+        }
         var screenshotOnly = CommandGestures()
         precondition(!screenshotOnly.update(frame(1, 0.50, 0.05), now: 1, sideWidth: 0.14, maxAge: 0.16,
             allowScreenshot: true, allowVideo: false).consumed, "An unavailable bottom command must not claim the gesture")
