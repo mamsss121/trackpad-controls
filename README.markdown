@@ -13,11 +13,11 @@ Hold **Fn / Globe** (or choose another **Hold key** from the menu).
 | Right edge | Slide up or down for volume. |
 | Left edge | Slide up or down for built-in display brightness. |
 | Top edge | Rest one finger briefly and lift for a screenshot. |
-| Bottom edge | Slide left or right to jump 10 seconds in a focused YouTube or Netflix video. |
+| Bottom edge | Swipe right for the next browser tab, or left for the previous tab. Lift between swipes. |
 
 The guide shows which zones are available. The level bar uses Apple Liquid Glass on supported builds and a translucent fill otherwise. No extension or background service to install.
 
-Video seek needs macOS input access. Screenshots can use macOS keyboard shortcut access or a separate, opt-in Screen Recording permission. See [permissions and troubleshooting](TROUBLESHOOTING.md).
+Tab switching works in Safari, Chrome, Edge, and Brave with macOS input and keyboard shortcut access. Screenshots can use macOS keyboard shortcut access or a separate, opt-in Screen Recording permission. See [permissions and troubleshooting](TROUBLESHOOTING.md).
 
 ## Install
 

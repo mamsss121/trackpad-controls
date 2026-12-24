@@ -156,13 +156,11 @@ struct ModifierLatch {
 
 /// Additional commands are start-zone locked. Side edges always win in corners.
 struct CommandGestures {
-    enum Zone: Equatable { case screenshot, video }
-    enum Effect: Equatable { case screenshot, seek(forward: Bool) }
-    private enum Route { case idle, side, blocked, capture, seek }
+    enum Zone: Equatable { case screenshot, tabs }
+    enum Effect: Equatable { case screenshot, switchTab(next: Bool) }
+    private enum Route { case idle, side, blocked, capture, tabs }
     private var route = Route.idle
     private var origin: TouchFrame?
-    private var stepX: Float = 0
-    private var lastStep = -Double.infinity
     private var lastSequence: UInt64 = 0
     static let edgeHeight: Float = 0.16
     /// How long a screenshot finger may rest. Shorter contacts are brushes.
@@ -173,7 +171,7 @@ struct CommandGestures {
     var activeZone: Zone? {
         switch route {
         case .capture: return .screenshot
-        case .seek: return .video
+        case .tabs: return .tabs
         default: return nil
         }
     }
@@ -182,13 +180,13 @@ struct CommandGestures {
         self = CommandGestures()
         lastSequence = frame.sequence
         // A contact already down when the key was pressed can still start the
-        // existing side controls, but cannot become a screenshot or video drag.
+        // existing side controls, but cannot become a screenshot or tab swipe.
         if frame.contacts != 0 { route = .side }
     }
 
     mutating func update(_ frame: TouchFrame, now: Double, sideWidth: Float, maxAge: Double,
-                         allowScreenshot: Bool = true, allowVideo: Bool = true) -> (consumed: Bool, effect: Effect?) {
-        let wasCommand = route == .capture || route == .seek || route == .blocked
+                         allowScreenshot: Bool = true, allowTabs: Bool = true) -> (consumed: Bool, effect: Effect?) {
+        let wasCommand = route == .capture || route == .tabs || route == .blocked
         let age = now - frame.seconds
         guard age.isFinite, age >= -0.02, age <= maxAge else {
             if wasCommand { route = .blocked }
@@ -215,15 +213,13 @@ struct CommandGestures {
                 route = .side
             } else if allowScreenshot && frame.y >= 1 - Self.edgeHeight {
                 route = .capture
-            } else if allowVideo && frame.y <= Self.edgeHeight {
-                route = .seek
+            } else if allowTabs && frame.y <= Self.edgeHeight {
+                route = .tabs
             } else {
                 route = .side
             }
             if route == .side { return (false, nil) }
             origin = frame
-            stepX = frame.x
-            lastStep = -Double.infinity
             return (true, nil)
         }
         guard let origin, origin.finger == frame.finger else {
@@ -240,30 +236,10 @@ struct CommandGestures {
             route = .blocked
             return (true, nil)
         }
-        let dx = frame.x - stepX
-        guard abs(dx) >= 0.115, now - lastStep >= 0.17 else { return (true, nil) }
-        stepX = frame.x
-        lastStep = now
-        return (true, .seek(forward: dx > 0))
-    }
-}
-
-enum VideoSite: Equatable {
-    case youtube, netflix
-
-    init?(url: URL) {
-        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
-              url.port == nil || url.port == 443 else { return nil }
-        switch host {
-        case "youtube.com", "www.youtube.com":
-            guard url.path == "/watch", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-                  items.contains(where: { $0.name == "v" && !($0.value ?? "").isEmpty }) else { return nil }
-            self = .youtube
-        case "netflix.com", "www.netflix.com":
-            let parts = url.path.split(separator: "/")
-            guard parts.count == 2, parts[0] == "watch", !parts[1].isEmpty, parts[1].allSatisfy(\.isNumber) else { return nil }
-            self = .netflix
-        default: return nil
-        }
+        let dx = frame.x - origin.x
+        guard abs(dx) >= 0.115 else { return (true, nil) }
+        // One tab per swipe; a long slide or a reversal must not skip tabs.
+        route = .blocked
+        return (true, .switchTab(next: dx > 0))
     }
 }

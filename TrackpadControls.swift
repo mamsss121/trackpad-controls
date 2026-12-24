@@ -146,7 +146,7 @@ private enum HUDWindow {
 private struct CommandZones: OptionSet {
     let rawValue: UInt8
     static let screenshot = Self(rawValue: 1)
-    static let video = Self(rawValue: 2)
+    static let tabs = Self(rawValue: 2)
 }
 
 private final class ZoneMapView: NSView {
@@ -154,7 +154,7 @@ private final class ZoneMapView: NSView {
     private let speaker = NSImageView()
     private var active: Edge?
     private let camera = NSImageView()
-    private let seek = NSImageView()
+    private let tabsIcon = NSImageView()
     private var command: CommandGestures.Zone?
     private var marker: NSPoint?
     private let zones: CommandZones
@@ -174,7 +174,7 @@ private final class ZoneMapView: NSView {
             addSubview(icon)
         }
         if includesCommands {
-            for (zone, icon, symbol, y) in [(CommandZones.screenshot, camera, "camera", 42.0), (.video, seek, "arrow.left.and.right", 1.0)] where zones.contains(zone) {
+            for (zone, icon, symbol, y) in [(CommandZones.screenshot, camera, "camera", 42.0), (.tabs, tabsIcon, "arrow.left.and.right", 1.0)] where zones.contains(zone) {
                 icon.frame = NSRect(x: 57, y: y, width: 16, height: 9)
                 icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                     .withSymbolConfiguration(.init(pointSize: 9, weight: .medium))
@@ -186,7 +186,7 @@ private final class ZoneMapView: NSView {
         setAccessibilityRole(.staticText)
         var label = "Trackpad zones: brightness left, volume right"
         if zones.contains(.screenshot) { label += ", screenshot top" }
-        if zones.contains(.video) { label += ", video seek bottom" }
+        if zones.contains(.tabs) { label += ", browser tabs bottom" }
         setAccessibilityLabel(label)
         updateIcons()
     }
@@ -202,7 +202,7 @@ private final class ZoneMapView: NSView {
             self.active = active
             self.command = command
             let label = active.map { $0 == .left ? "Brightness active" : "Volume active" }
-                ?? command.map { $0 == .screenshot ? "Screenshot zone" : "Video seek zone" }
+                ?? command.map { $0 == .screenshot ? "Screenshot zone" : "Browser tabs zone" }
             setAccessibilityValue(label ?? "")
             updateIcons()
         }
@@ -214,7 +214,7 @@ private final class ZoneMapView: NSView {
         sun.contentTintColor = NSColor.white.withAlphaComponent(active == .left ? 1 : 0.68)
         speaker.contentTintColor = NSColor.white.withAlphaComponent(active == .right ? 1 : 0.68)
         camera.contentTintColor = NSColor.white.withAlphaComponent(command == .screenshot ? 1 : 0.68)
-        seek.contentTintColor = NSColor.white.withAlphaComponent(command == .video ? 1 : 0.68)
+        tabsIcon.contentTintColor = NSColor.white.withAlphaComponent(command == .tabs ? 1 : 0.68)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -230,8 +230,8 @@ private final class ZoneMapView: NSView {
         }
         if includesCommands {
             let height = track.height * CGFloat(CommandGestures.edgeHeight)
-            for (zone, y) in [(CommandGestures.Zone.screenshot, track.maxY - height), (.video, track.minY)]
-                where zones.contains(zone == .screenshot ? .screenshot : .video) {
+            for (zone, y) in [(CommandGestures.Zone.screenshot, track.maxY - height), (.tabs, track.minY)]
+                where zones.contains(zone == .screenshot ? .screenshot : .tabs) {
                 NSColor.white.withAlphaComponent(command == zone ? 0.74 : 0.24).setFill()
                 NSBezierPath(rect: NSRect(x: track.minX + width, y: y, width: track.width - 2 * width, height: height)).fill()
             }
@@ -350,11 +350,30 @@ private final class ZoneIndicator {
 }
 
 private enum CommandOutput {
-    // Virtual keys use Apple's keyboard positions, with no play/pause key.
     private static let eventTag: Int64 = 0x5443434d44
-    private static let browsers: Set<String> = [
-        "com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser"
-    ]
+
+    struct TabTarget {
+        let pid: pid_t
+        let browser: Browser
+    }
+
+    enum Browser: String {
+        case safari = "com.apple.Safari"
+        case chrome = "com.google.Chrome"
+        case edge = "com.microsoft.edgemac"
+        case brave = "com.brave.Browser"
+
+        func tabShortcut(next: Bool) -> (key: CGKeyCode, flags: CGEventFlags) {
+            switch self {
+            case .safari:
+                return (48, next ? [.maskControl] : [.maskControl, .maskShift]) // Control-(Shift-)Tab
+            case .chrome, .brave:
+                return (next ? 124 : 123, [.maskCommand, .maskAlternate]) // Command-Option-Right/Left
+            case .edge:
+                return (next ? 121 : 116, [.maskCommand]) // Command-PageDown/PageUp (Fn-Down/Up)
+            }
+        }
+    }
 
     static func isOwnEvent(_ event: CGEvent) -> Bool {
         event.getIntegerValueField(.eventSourceUserData) == eventTag &&
@@ -365,36 +384,20 @@ private enum CommandOutput {
         post(key: 20, flags: [.maskCommand, .maskShift], pid: nil) // Command-Shift-3
     }
 
-    /// Chromium browsers build their page accessibility tree only after a client
-    /// reads the application's role. Ask early, off the main thread, so the page
-    /// is ready by the time a slide needs it.
-    static func prepareSeek() {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              let bundle = app.bundleIdentifier, browsers.contains(bundle) else { return }
-        let pid = app.processIdentifier
-        DispatchQueue.global(qos: .userInitiated).async {
-            let browser = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(browser, 0.5)
-            _ = read(browser, kAXRoleAttribute)
-        }
+    static var frontTabTarget: TabTarget? {
+        guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated,
+              let bundle = app.bundleIdentifier, let browser = Browser(rawValue: bundle) else { return nil }
+        return TabTarget(pid: app.processIdentifier, browser: browser)
     }
 
-    /// Returns nil after sending a seek, or a short reason why nothing was sent.
-    static func seek(forward: Bool) -> String? {
+    /// Send only the browser's built-in tab shortcut, without inspecting its page or tabs.
+    static func switchTab(next: Bool, target: TabTarget?) -> String? {
         guard CGPreflightPostEventAccess() else { return "keyboard shortcut access is missing" }
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              let bundle = app.bundleIdentifier, browsers.contains(bundle) else {
-            return "bring Safari, Chrome, Edge or Brave to the front"
+        guard let target, let current = frontTabTarget, current.pid == target.pid, current.browser == target.browser else {
+            return "the front browser changed; release the hold key and try again"
         }
-        let site: VideoSite
-        switch focusedVideoSite(pid: app.processIdentifier) {
-        case let .site(found): site = found
-        case let .unavailable(reason): return reason
-        }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return "the front app changed" }
-        // YouTube documents J/L (10 seconds); Netflix documents left/right arrows (10 seconds).
-        let key: CGKeyCode = site == .youtube ? (forward ? 37 : 38) : (forward ? 124 : 123)
-        return post(key: key, flags: [], pid: app.processIdentifier) ? nil : "macOS did not accept the shortcut"
+        let shortcut = target.browser.tabShortcut(next: next)
+        return post(key: shortcut.key, flags: shortcut.flags, pid: target.pid) ? nil : "macOS could not send the shortcut"
     }
 
     private static func post(key: CGKeyCode, flags: CGEventFlags, pid: pid_t?) -> Bool {
@@ -407,57 +410,6 @@ private enum CommandOutput {
             if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
         }
         return true
-    }
-
-    private static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
-        return value
-    }
-
-    private static func asElement(_ value: CFTypeRef?) -> AXUIElement? {
-        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
-    }
-
-    private enum PageCheck { case site(VideoSite), unavailable(String) }
-
-    private static func focusedVideoSite(pid: pid_t) -> PageCheck {
-        // Elements other than the application use the process-wide timeout.
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.15)
-        let browser = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(browser, 0.15)
-        _ = read(browser, kAXRoleAttribute) // Also wakes Chromium's page tree; see prepareSeek().
-        guard var element = asElement(read(browser, kAXFocusedUIElementAttribute)) else {
-            return .unavailable("click the video, then try again")
-        }
-        // Read only the focused tree. Never read toolbar text, page contents, or
-        // a tab list, and never send a shortcut to an unknown focused element.
-        // Player pages nest deeply, so bound the walk by time as well as depth:
-        // this runs on the main thread, which also services the event filter.
-        let deadline = TCMonotonicNow() + 0.25
-        for _ in 0..<80 {
-            guard TCMonotonicNow() < deadline else { return .unavailable("the browser was slow to answer; try again") }
-            guard let role = read(element, kAXRoleAttribute) as? String else { break }
-            let subrole = read(element, kAXSubroleAttribute) as? String
-            var selectedTextSettable: DarwinBoolean = false
-            if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) ||
-                subrole == "AXSearchField" || subrole == "AXSecureTextField" ||
-                (AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &selectedTextSettable) == .success &&
-                    selectedTextSettable.boolValue) {
-                return .unavailable("a text field is focused; click the video")
-            }
-            if role == "AXWebArea" {
-                let raw = read(element, kAXURLAttribute) ?? read(element, kAXDocumentAttribute)
-                guard let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)) else {
-                    return .unavailable("the browser did not share the page address")
-                }
-                return VideoSite(url: url).map(PageCheck.site) ?? .unavailable("open a YouTube video or Netflix title")
-            }
-            guard let parent = asElement(read(element, kAXParentAttribute)) else { break }
-            element = parent
-        }
-        return .unavailable("the page is not visible yet; click the video and try again")
     }
 }
 
@@ -559,7 +511,8 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var commands = CommandGestures()
     private var commandZones: CommandZones = []
     private var screenshotBusy = false
-    private var lastSeek = "Not tried yet"
+    private var tabTarget: CommandOutput.TabTarget?
+    private var lastTabSwitch = "Not tried yet"
     /// Set when the hold key is released just before a screenshot finger lifts.
     private var lateLiftDeadline: Double?
     /// Keeps the map out of a screenshot that macOS is still taking.
@@ -799,10 +752,8 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         commandZones = []
         let canPost = CGPreflightPostEventAccess()
         if canPost || screenFallbackAuthorized { commandZones.insert(.screenshot) }
-        if tap != nil && canPost {
-            commandZones.insert(.video)
-            CommandOutput.prepareSeek()
-        }
+        tabTarget = tap != nil && canPost ? CommandOutput.frontTabTarget : nil
+        if tabTarget != nil { commandZones.insert(.tabs) }
         commands.arm(after: latestSample())
         continuation.cancel()
         held = true
@@ -913,15 +864,15 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         if held && !commandZones.isEmpty {
             let result = commands.update(sample, now: now, sideWidth: engine.edgeWidth, maxAge: engine.maxFrameAge,
-                allowScreenshot: commandZones.contains(.screenshot), allowVideo: commandZones.contains(.video))
+                allowScreenshot: commandZones.contains(.screenshot), allowTabs: commandZones.contains(.tabs))
             if let effect = result.effect {
                 switch effect {
                 case .screenshot:
                     takeScreenshot()
-                case let .seek(forward):
-                    let failure = CommandOutput.seek(forward: forward)
-                    lastSeek = failure ?? "Sent"
-                    status = failure.map { "Video seek: \($0)" } ?? readyStatus
+                case let .switchTab(next):
+                    let failure = CommandOutput.switchTab(next: next, target: tabTarget)
+                    lastTabSwitch = failure ?? (next ? "Next-tab shortcut sent" : "Previous-tab shortcut sent")
+                    status = failure.map { "Browser tabs: \($0)" } ?? readyStatus
                 }
             }
             if result.consumed { return }
@@ -1192,8 +1143,8 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             Event filter: \(tapDetail)
             Screen Recording: \(yesNo(CGPreflightScreenCaptureAccess()))
             Screenshot: \(screenshot)
-            Video seek: \(tap != nil && canPost ? "Available in a supported focused browser" : "Unavailable")
-            Last video slide: \(lastSeek)
+            Browser tabs: \(tap != nil && canPost ? "Available in Safari, Chrome, Edge or Brave" : "Unavailable")
+            Last tab swipe: \(lastTabSwitch)
             Raw trackpad: \(rawStarted ? "Detected" : "Not started")
             HUD material: \(HUDWindow.materialDescription)
 
@@ -1202,7 +1153,7 @@ private final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate 
             """)
     }
     @objc private func help(_ sender: NSMenuItem) {
-        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. The small trackpad map marks the edges and shows your finger while the key is held. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. In full mode, touch and release at the top center for a screenshot, or slide horizontally along the bottom edge with a YouTube or Netflix video focused. In Basic mode, only the side controls work and the pointer is not frozen.\n\nFor full input access, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")
+        showAlert("Trackpad Controls", "Hold \(modifier.rawValue), then slide one finger on the far right for volume or far left for brightness. The small trackpad map marks the edges and shows your finger while the key is held. Up increases, down decreases. In full mode, a new same-edge slide can continue without the key while the bar lingers. For screenshots, rest a finger at the top center, then lift. In Full mode, hold the key with a supported browser in front and swipe along the bottom edge: right for the next tab, left for the previous tab. Lift before swiping again. In Basic mode, the pointer stays live; screenshots can still work with the right permissions.\n\nFor full input access, open System Settings > Privacy & Security > \(permissionPane). If a rebuilt local app needs access, add the installed copy using +, then use Reconnect / recheck access. If Fn opens a system feature, choose Option from Hold key. No touch or key data is stored or sent.")
     }
     @objc private func quit(_ sender: NSMenuItem) { NSApp.terminate(nil) }
 

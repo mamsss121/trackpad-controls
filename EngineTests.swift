@@ -79,11 +79,24 @@ import Foundation
         precondition(command(16, 0, 0, 3.62, contacts: 0).effect == nil)
         precondition(command(17, 0.50, 0.05, 3.65).consumed)
         precondition(command(18, 0.54, 0.06, 3.70).effect == nil, "Ignore horizontal jitter")
-        precondition(command(19, 0.64, 0.06, 3.80).effect == .seek(forward: true))
-        precondition(command(20, 0.81, 0.06, 3.85).effect == nil, "Rate-limit seek steps")
-        precondition(command(21, 0.48, 0.06, 4.03).effect == .seek(forward: false))
-        precondition(command(22, 0.70, 0.25, 4.25).effect == nil, "Bottom drift aborts seek")
-        precondition(command(23, 0.70, 0.05, 4.28).effect == nil, "No seek restart until lift")
+        precondition(command(19, 0.64, 0.06, 3.80).effect == .switchTab(next: true), "Right opens the next tab")
+        precondition(command(20, 0.81, 0.06, 3.85).effect == nil, "One tab per long swipe")
+        precondition(command(21, 0.34, 0.06, 4.03).effect == nil, "Reversing without a lift does not switch again")
+        precondition(command(22, 0, 0, 4.05, contacts: 0).effect == nil)
+        precondition(command(23, 0.57, 0.06, 4.10).consumed)
+        precondition(command(24, 0.41, 0.06, 4.18).effect == .switchTab(next: false), "Left opens the previous tab after a lift")
+        precondition(command(24, 0.41, 0.06, 4.18).effect == nil, "No duplicate on repeated frame")
+        precondition(command(25, 0, 0, 4.20, contacts: 0).effect == nil)
+        precondition(command(26, 0.54, 0.05, 4.24).consumed)
+        precondition(command(27, 0.71, 0.25, 4.27).effect == nil, "Vertical drift cancels a tab swipe")
+        precondition(command(28, 0.71, 0.05, 4.31).effect == nil, "No restart after leaving the bottom edge")
+        precondition(command(29, 0, 0, 4.34, contacts: 0).effect == nil)
+        precondition(!command(30, 0.05, 0.06, 4.37).consumed, "Bottom corners still belong to side controls")
+        precondition(!command(31, 0.55, 0.06, 4.40).consumed, "A side start cannot turn into a tab swipe")
+        precondition(!command(32, 0, 0, 4.42, contacts: 0).consumed)
+        precondition(command(33, 0.48, 0.06, 4.46).consumed)
+        precondition(command(34, 0.65, 0.06, 4.51, contacts: 2).effect == nil, "A second finger cancels tab switching")
+        precondition(command(35, 0.70, 0.06, 4.53).effect == nil)
         commands.arm(after: frame(1, 0.50, 0.95, seconds: 5))
         precondition(!command(2, 0.50, 0.95, 5.20).consumed)
         precondition(command(3, 0, 0, 5.28, contacts: 0).effect == nil, "A pre-held touch cannot capture")
@@ -101,18 +114,13 @@ import Foundation
         }
         var screenshotOnly = CommandGestures()
         precondition(!screenshotOnly.update(frame(1, 0.50, 0.05), now: 1, sideWidth: 0.14, maxAge: 0.16,
-            allowScreenshot: true, allowVideo: false).consumed, "An unavailable bottom command must not claim the gesture")
+            allowScreenshot: true, allowTabs: false).consumed, "An unavailable bottom command must not claim the gesture")
         precondition(!screenshotOnly.update(frame(2, 0, 0, contacts: 0, seconds: 1.10), now: 1.10, sideWidth: 0.14, maxAge: 0.16,
-            allowScreenshot: true, allowVideo: false).consumed)
+            allowScreenshot: true, allowTabs: false).consumed)
         precondition(screenshotOnly.update(frame(3, 0.50, 0.95, seconds: 1.15), now: 1.15, sideWidth: 0.14, maxAge: 0.16,
-            allowScreenshot: true, allowVideo: false).consumed)
+            allowScreenshot: true, allowTabs: false).consumed)
         precondition(screenshotOnly.update(frame(4, 0, 0, contacts: 0, seconds: 1.30), now: 1.30, sideWidth: 0.14, maxAge: 0.16,
-            allowScreenshot: true, allowVideo: false).effect == .screenshot, "Top screenshot does not depend on the video command")
-        precondition(VideoSite(url: URL(string: "https://www.youtube.com/watch?v=example")!) == .youtube)
-        precondition(VideoSite(url: URL(string: "https://www.netflix.com/watch/81234567")!) == .netflix)
-        for url in ["https://www.youtube.com/", "https://www.youtube.com/shorts/example", "https://www.youtube.com/watch?v=", "https://www.netflix.com/browse", "https://www.netflix.com/watch/", "https://www.youtube.com.example.org/watch?v=example", "http://www.youtube.com/watch?v=example"] {
-            precondition(VideoSite(url: URL(string: url)!) == nil, "Do not seek outside a supported playback page")
-        }
+            allowScreenshot: true, allowTabs: false).effect == .screenshot, "Top screenshot does not depend on tab switching")
         print("EdgeEngine: all gesture, level, and command checks passed")
     }
 }
